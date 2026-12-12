@@ -39,10 +39,15 @@
         <a href="#ubicacion">Ubicación</a>
         <a href="seguimiento.html" id="navTrack">Seguir mi pedido</a>
       </nav>
-      <button class="cart-btn" id="cartBtn" type="button" aria-label="Ver mi pedido">
-        <svg class="ic" aria-hidden="true"><use href="#i-cart"></use></svg>
-        <span class="cart-count" id="cartCount">0</span>
-      </button>
+      <div class="nav-actions">
+        <button class="sound-btn" id="soundBtn" type="button" aria-pressed="true" aria-label="Sonidos activados" title="Sonidos">
+          <svg class="ic" aria-hidden="true"><use href="#i-volume"></use></svg>
+        </button>
+        <button class="cart-btn" id="cartBtn" type="button" aria-label="Ver mi pedido">
+          <svg class="ic" aria-hidden="true"><use href="#i-cart"></use></svg>
+          <span class="cart-count" id="cartCount">0</span>
+        </button>
+      </div>
     </header>
 
     <section class="hero" id="inicio">

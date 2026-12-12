@@ -222,7 +222,101 @@
   }
 
   /* ---------- Carrito ---------- */
-  function change(id, delta) {
+  /* ---------- Efectos: sonido sintetizado (0 descargas) + plato que vuela al carrito ---------- */
+  const Fx = (() => {
+    const KEY = "cd_sonido_v1";
+    let activo = true;
+    try { activo = localStorage.getItem(KEY) !== "0"; } catch {}
+    let ctx = null;
+    let volando = 0;
+    const menosMovimiento = window.matchMedia ? window.matchMedia("(prefers-reduced-motion: reduce)") : null;
+
+    function audio() {
+      if (!ctx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return null;
+        ctx = new AC();
+      }
+      if (ctx.state === "suspended") ctx.resume().catch(() => {});
+      return ctx;
+    }
+    function tono(a, f1, f2, dur, retraso, vol, tipo) {
+      const t = a.currentTime + retraso;
+      const o = a.createOscillator(), g = a.createGain();
+      o.type = tipo;
+      o.frequency.setValueAtTime(f1, t);
+      o.frequency.exponentialRampToValueAtTime(f2, t + dur);
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(vol, t + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      o.connect(g).connect(a.destination);
+      o.start(t); o.stop(t + dur + 0.02);
+    }
+    const SONIDOS = {
+      agregar: a => { tono(a, 520, 880, 0.09, 0, 0.16, "triangle"); tono(a, 880, 1320, 0.12, 0.07, 0.10, "sine"); },
+      quitar:  a => tono(a, 600, 340, 0.11, 0, 0.11, "triangle"),
+      caer:    a => tono(a, 1500, 1100, 0.06, 0, 0.07, "sine"),
+      listo:   a => { [660, 830, 990, 1320].forEach((f, i) => tono(a, f, f * 1.01, 0.16, i * 0.09, 0.12, "sine")); }
+    };
+    function sonar(nombre) {
+      if (!activo || !SONIDOS[nombre]) return;
+      try { const a = audio(); if (a) SONIDOS[nombre](a); } catch {}
+    }
+    function bump() {
+      const b = $("#cartBtn"); if (!b) return;
+      b.classList.remove("bump"); void b.offsetWidth; b.classList.add("bump");
+    }
+    /** Miniatura del plato que viaja en arco hasta el carrito. Devuelve false si no se pudo animar. */
+    function volar(origen, p) {
+      const destino = $("#cartBtn");
+      if (!origen || !destino || menosMovimiento?.matches || volando >= 4 || typeof Element.prototype.animate !== "function") return false;
+      const o = origen.getBoundingClientRect(), d = destino.getBoundingClientRect();
+      if (!o.width || !d.width || o.bottom < 0 || o.top > innerHeight) return false;
+      const n = document.createElement("div");
+      n.className = "fly";
+      n.setAttribute("aria-hidden", "true");
+      const img = origen.tagName === "IMG" && origen.complete && origen.naturalWidth ? origen.currentSrc || origen.src : "";
+      if (img) { const i = new Image(); i.src = img; i.alt = ""; n.appendChild(i); }
+      else n.innerHTML = ICON(p.icono);   // nombre validado por ICON(): seguro
+      const T = 72;
+      const x0 = o.left + o.width / 2 - T / 2, y0 = o.top + o.height / 2 - T / 2;
+      const dx = d.left + d.width / 2 - T / 2 - x0, dy = d.top + d.height / 2 - T / 2 - y0;
+      n.style.left = x0 + "px"; n.style.top = y0 + "px";
+      document.body.appendChild(n);
+      volando++;
+      let fin = false;
+      const terminar = () => { if (fin) return; fin = true; volando--; n.remove(); bump(); sonar("caer"); };
+      const alto = Math.min(140, Math.abs(dx) * 0.35 + 60);
+      const anim = n.animate([
+        { transform: "translate(0,0) scale(.6) rotate(0)", opacity: 0 },
+        { transform: "translate(0,0) scale(1.15) rotate(-8deg)", opacity: 1, offset: 0.12 },
+        { transform: `translate(${dx * 0.5}px, ${dy * 0.5 - alto}px) scale(.8) rotate(8deg)`, opacity: 1, offset: 0.55 },
+        { transform: `translate(${dx}px, ${dy}px) scale(.22) rotate(0)`, opacity: 0.85 }
+      ], { duration: 720, easing: "cubic-bezier(.45,.05,.4,1)", fill: "forwards" });
+      anim.onfinish = terminar;
+      anim.oncancel = terminar;
+      setTimeout(terminar, 1200);   // respaldo si la animación no termina (pestaña oculta)
+      return true;
+    }
+    function pintarBoton() {
+      const b = $("#soundBtn"); if (!b) return;
+      b.innerHTML = ICON(activo ? "volume" : "volume-off");
+      b.setAttribute("aria-pressed", String(activo));
+      b.setAttribute("aria-label", activo ? "Sonidos activados" : "Sonidos desactivados");
+      b.classList.toggle("off", !activo);
+    }
+    function alternar() {
+      activo = !activo;
+      try { localStorage.setItem(KEY, activo ? "1" : "0"); } catch {}
+      pintarBoton();
+      if (activo) sonar("agregar");
+    }
+    return { sonar, volar, bump, pintarBoton, alternar };
+  })();
+  Fx.pintarBoton();
+  $("#soundBtn")?.addEventListener("click", Fx.alternar);
+
+  function change(id, delta, origenBtn) {
     const p = byId(id);
     if (!p) return;
     if (delta > 0 && (!p.disponible || !negocio.tienda_abierta)) {
@@ -231,6 +325,9 @@
     }
     const actual = cart[p.id] || 0;
     if (delta > 0 && actual >= MAX_QTY) { toast(`Máximo ${MAX_QTY} unidades por plato`); return; }
+    // La foto se toma ANTES de re-pintar los controles de la tarjeta
+    const card = origenBtn?.closest(".card");
+    const foto = card ? card.querySelector(".card-media img, .card-media .ph-icon") : null;
     const q = actual + delta;
     if (q <= 0) delete cart[p.id]; else cart[p.id] = q;
     saveCart();
@@ -239,12 +336,15 @@
     renderCart();
     if (delta > 0) {
       toast(`${p.nombre} agregado`, 1800, "check-circle");
-      const b = $("#cartBtn"); b.classList.remove("bump"); void b.offsetWidth; b.classList.add("bump");
+      Fx.sonar("agregar");
+      if (!Fx.volar(foto, p)) Fx.bump();
+    } else {
+      Fx.sonar("quitar");
     }
   }
   document.addEventListener("click", e => {
     const b = e.target.closest("[data-act]"); if (!b || b.disabled) return;
-    change(b.dataset.id, b.dataset.act === "plus" ? 1 : -1);
+    change(b.dataset.id, b.dataset.act === "plus" ? 1 : -1, b);
   });
 
   function sanearCarrito() {
@@ -371,6 +471,7 @@
     if (track) $("#okTrack").href = track;
     modal.hidden = false;
     document.body.classList.add("no-scroll");
+    if (codigo) Fx.sonar("listo");
     setTimeout(() => (negocio.whatsapp ? $("#okWsp") : $("#okClose")).focus(), 50);
   }
   function cerrarModal() { modal.hidden = true; document.body.classList.remove("no-scroll"); }

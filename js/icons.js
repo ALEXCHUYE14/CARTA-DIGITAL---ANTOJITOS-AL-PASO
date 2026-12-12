@@ -68,6 +68,8 @@
     "cash": `<rect class="f" x="3" y="8" width="26" height="16" rx="2.5"/><rect x="3" y="8" width="26" height="16" rx="2.5"/><circle cx="16" cy="16" r="3.5"/><path d="M7.5 12h.01M24.5 20h.01" stroke-width="2.6"/>`,
     "smartphone": `<rect class="f" x="9" y="3" width="14" height="26" rx="3"/><rect x="9" y="3" width="14" height="26" rx="3"/><path d="M14 25h4"/>`,
     "note": `<path class="f" d="M20.5 5.5l6 6L12 26H6v-6z"/><path d="M20.5 5.5l6 6L12 26H6v-6z"/><path d="M17 9l6 6"/>`,
+    "volume": `<path class="f" d="M5 12h5l7-6v20l-7-6H5z"/><path d="M5 12h5l7-6v20l-7-6H5z"/><path d="M21 12a5 5 0 0 1 0 8"/><path d="M24 8a10 10 0 0 1 0 16"/>`,
+    "volume-off": `<path class="f" d="M5 12h5l7-6v20l-7-6H5z"/><path d="M5 12h5l7-6v20l-7-6H5z"/><path d="M21 12l7 8M28 12l-7 8"/>`,
     "bell": `<path class="f" d="M8 22v-8a8 8 0 0 1 16 0v8l2 3H6z"/><path d="M8 22v-8a8 8 0 0 1 16 0v8l2 3H6z"/><path d="M13 28a3 3 0 0 0 6 0"/>`,
     "chart": `<path d="M4 4v24h24"/><path d="M9 20l6-6 4 4 8-9"/>`,
     "sliders": `<path d="M5 9h12M23 9h4M5 23h4M15 23h12"/><circle class="f" cx="20" cy="9" r="3"/><circle cx="20" cy="9" r="3"/><circle class="f" cx="12" cy="23" r="3"/><circle cx="12" cy="23" r="3"/>`,

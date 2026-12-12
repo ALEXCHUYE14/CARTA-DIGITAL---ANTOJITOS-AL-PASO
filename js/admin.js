@@ -517,7 +517,7 @@
     marcarIcono(p?.icono || cats.find(c => c.id === Number($("#pCat").value))?.icono || "plato");
     modal.hidden = false;
     document.body.classList.add("no-scroll");
-    setTimeout(() => $("#pNombre").focus(), 50);
+    setTimeout(() => { if (!modal.contains(document.activeElement)) $("#pNombre").focus(); }, 50);
   }
   function cerrarEditor() { modal.hidden = true; limpiarPreview(); document.body.classList.remove("no-scroll"); }
   $("#addProd").addEventListener("click", () => abrirEditor(null));
