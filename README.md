@@ -1,68 +1,88 @@
-# Antojitos al Paso · Carta Digital
+# Carta Digital Multi-negocio · MAFC SOFTWARE EIRL
 
-Carta web con carrito, delivery (S/ 3.00 editable), panel de administrador (stock, precios, pedidos)
-y seguimiento del pedido en vivo para el cliente.
+Plataforma de cartas digitales: **una sola instalación** sirve a muchos negocios.
+Cada negocio tiene su carta propia (logo, colores, platos, delivery, pagos), su panel
+de pedidos con seguimiento del repartidor, y tú controlas todo desde el panel de plataforma.
 
-## Páginas
-| Archivo | Para quién | Qué hace |
+| Página | Para quién | Qué hace |
 |---|---|---|
-| `index.html` | Clientes | Carta con fotos, carrito, delivery/recojo, confirmación con código y aviso por WhatsApp |
-| `seguimiento.html` | Clientes | Línea de tiempo del pedido, repartidor asignado y botón para llamarlo. Se actualiza sola |
-| `admin.html` | Dueño / cajero | Pedidos en vivo (con sonido), cambio de estado, asignar repartidor, stock y precios, abrir/cerrar tienda, costo de delivery |
+| `/?n=slug` o `/slug` | Clientes | Carta, carrito, pedido por WhatsApp + seguimiento |
+| `seguimiento.html` | Clientes | Estado del pedido y repartidor en vivo |
+| `admin.html` | Dueño / personal del negocio | Pedidos, carta (platos, fotos, stock, precios), ajustes |
+| `plataforma.html` | Tú (dueño del software) | Crear negocios, suspender, vencimientos, usuarios |
 
-## Dos modos de funcionamiento
-1. **Modo demo** (por defecto, `js/config.js` vacío): todo se guarda en el navegador. Sirve para
-   mostrar el producto a un cliente: abre `index.html` y `admin.html` en dos pestañas y verás cómo
-   se sincronizan. **No sirve para producción** (cada celular tendría su propio stock).
-2. **Modo producción (Supabase, gratis)**: stock, pedidos y seguimiento compartidos en tiempo real.
+Sin frameworks ni compilación: HTML + CSS + JS. Iconos SVG propios (`js/icons.js`).
 
-## Poner en producción (≈10 minutos)
-1. Crea un proyecto en https://supabase.com.
-2. **SQL Editor** → pega todo `supabase/schema.sql` → **Run**.
-3. **Authentication → Users → Add user**: correo + contraseña fuerte (marca *Auto confirm*).
-4. En el SQL Editor (cambia el correo):
+---
+
+## 1. Base de datos (una sola vez)
+
+1. Supabase → **SQL Editor** → pega **todo** `supabase/schema.sql` → **Run**.
+   - Es idempotente (se puede volver a ejecutar).
+   - Si ya tenías la versión 1, la migra sola: Antojitos al Paso queda como el negocio
+     `antojitos` con sus platos, stock, pedidos y tu usuario admin (como dueño de la plataforma).
+2. **Authentication → Sign In / Providers → desactiva "Allow new users to sign up"**.
+   Solo tú creas usuarios.
+3. Si no venías de la v1, conviértete en dueño de la plataforma (SQL Editor):
    ```sql
-   insert into public.admins (user_id)
-   select id from auth.users where email = 'admin@tunegocio.com'
-   on conflict do nothing;
+   insert into public.plataforma_admins (user_id)
+   select id from auth.users where email = 'TU_CORREO' on conflict do nothing;
    ```
-5. **Authentication → Sign In / Providers**: desactiva *Allow new users to sign up*.
-6. **Project Settings → API**: copia la *Project URL* y la *anon / publishable key* en `js/config.js`.
-   ⚠ Nunca pongas la *service_role key* en el código.
-7. Sube la carpeta a **Vercel** o **Netlify** (sitio estático, sin build). `vercel.json` y `_headers`
-   ya incluyen las cabeceras de seguridad (CSP, anti-iframe, etc.).
 
-## Seguridad (resumen)
-- El **servidor calcula precios y total**: el cliente no puede manipular precios ni el delivery.
-- El público solo puede leer la carta, crear pedidos y ver **un** pedido por su código
-  (sin dirección ni teléfono). No puede listar pedidos.
-- Solo los usuarios de la tabla `admins` pueden cambiar stock, precios, ajustes y estados.
-  Incluso el admin solo puede editar columnas permitidas (no puede alterar totales de pedidos).
-- Todo texto se escapa antes de mostrarse (anti-XSS) y la CSP bloquea scripts externos.
-- Anti-spam: máximo 3 pedidos por celular cada 10 minutos.
-- Si el servidor no responde, el cliente puede enviar su pedido igual por WhatsApp (plan B).
+`js/config.js` ya tiene la URL y la clave **publicable**. Nunca pongas la clave
+`service_role` / `secret` en el código.
 
-## Cómo editar
-- **Precios, stock, etiquetas, delivery, abrir/cerrar**: desde `admin.html`.
-- **Teléfono, dirección, métodos de pago, logo**: `js/data.js` (`NEGOCIO`).
-- **Agregar un plato nuevo**: añádelo en `js/data.js` y en `supabase/schema.sql` (mismo `id`),
-  y ejecuta el `insert` en Supabase. Foto en `img/` (800×600, `.webp`).
-- **Colores**: variables al inicio de `css/styles.css`.
+## 2. Dar de alta un negocio nuevo
 
-## Estructura
-```
-index.html  seguimiento.html  admin.html
-css/styles.css
-js/config.js   ← URL y clave pública de Supabase (vacío = modo demo)
-js/data.js     ← datos del negocio y carta base
-js/common.js   ← utilidades compartidas (escape, dinero, validación, estados)
-js/store.js    ← capa de datos (Supabase REST o demo)
-js/app.js      ← carta y carrito
-js/track.js    ← seguimiento del pedido
-js/admin.js    ← panel de administración
-supabase/schema.sql  ← base de datos, seguridad (RLS) y funciones
-img/           ← fotos de los platos y logo
-vercel.json, _headers, robots.txt
-```
+1. Supabase → **Authentication → Users → Add user** (correo + contraseña, *Auto confirm*).
+2. Entra a `plataforma.html` → *Nuevo negocio*: nombre, slug (ej. `don-mario`) y el correo del paso 1.
+3. Entrégale al cliente:
+   - Su carta: `https://tu-dominio/don-mario`
+   - Su panel: `https://tu-dominio/admin.html`
+4. Él sube su logo, colores, platos y fotos desde **Negocio** y **Carta**.
 
-Desarrollado por **MAFC SOFTWARE EIRL**
+Desde la plataforma puedes **suspender** (la carta muestra "no disponible" y no recibe
+pedidos), poner **fecha de vencimiento** (se suspende sola al vencer) y agregar personal.
+
+## 3. Publicar
+
+Recomendado: **Cloudflare Pages** (gratis y permite uso comercial; `_headers` ya incluido).
+También Netlify (`_headers`) o Vercel (`vercel.json`). *Vercel Hobby no permite uso comercial.*
+
+Los enlaces cortos `/slug` funcionan gracias a `404.html`.
+
+---
+
+## Seguridad
+
+- El público **no toca tablas**: solo 4 funciones (`carta_publica`, `carta_version`,
+  `crear_pedido`, `ver_pedido`).
+- Precios y totales los calcula el servidor; lo que envíe el navegador se ignora.
+- Cada negocio solo ve y edita lo suyo (RLS por `negocio_id`), incluidas sus fotos
+  (carpeta propia en Storage).
+- Un negocio no puede cambiar su slug, activarse, ni darse permisos.
+- Anti-spam: máx. 3 pedidos por celular cada 10 min por negocio.
+- El seguimiento nunca muestra el teléfono ni la dirección del cliente.
+- CSP estricta, sin scripts inline, todo texto escapado.
+
+## Ahorro del plan gratis de Supabase
+
+| Recurso | Cómo se ahorra |
+|---|---|
+| **Egress** | La carta queda en el navegador; al volver solo se consulta la *versión* (unos bytes). Fotos comprimidas a WebP ~30 KB con caché de 1 año. El panel pide solo los pedidos que cambiaron. El seguimiento responde "sin cambios" y se vuelve más lento si nada cambia. |
+| **Database size** | Pedidos de más de 120 días se borran solos. Límite de 300 platos y 40 categorías por negocio. |
+| **Monthly active users** | Los clientes **no** inician sesión: solo cuentan dueños y personal. |
+| **File storage** | Fotos máx. 300 KB (normalmente ~30 KB); al cambiar o borrar una foto se elimina la anterior. |
+| **Log ingestion / query** | Pocas peticiones: sin tiempo real permanente, consultas espaciadas y pausa cuando la pestaña no está visible. |
+
+## Pruebas realizadas
+
+- 71 pruebas de SQL (PostgreSQL real): instalación nueva, re-ejecución, migración v1 → v2,
+  aislamiento entre negocios, Storage, límites, suspensión y vencimiento.
+- 44 pruebas en navegador (Chrome): carta, carrito, pedido, delivery, panel, foto,
+  plataforma, alta de negocio, enlace corto, intento de acceso a otro negocio, móvil.
+
+## Aviso de marca
+
+El logo de Antojitos al Paso usa un personaje con derechos de autor de terceros.
+Para vender la plataforma, usa logos propios de cada cliente.

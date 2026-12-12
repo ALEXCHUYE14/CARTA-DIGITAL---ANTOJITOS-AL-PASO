@@ -1,21 +1,28 @@
-/* ===== Antojitos al Paso · Panel de administración ===== */
+/* ===== Panel del negocio (multi-negocio) ===== */
 (() => {
   "use strict";
   const $ = (s, el = document) => el.querySelector(s);
   const $$ = (s, el = document) => [...el.querySelectorAll(s)];
-  const { esc, money, toCents, ESTADOS, FLUJO, FINALES, fmtHora, fmtFecha, wspLink, mensajeError, toast, TAGS } = U;
+  const { esc, money, toCents, ESTADOS, FLUJO, FINALES, fmtHora, fmtFecha, wspLink, mensajeError, toast, TAGS, PAGOS } = U;
   const A = Store.admin;
-  const POLL_MS = 10000;
+  const POLL_MS = 15000;
+  const UUID_RE = /^[0-9a-f-]{36}$/i;
 
+  let negocios = [];
+  let esPlat = false;
+  let negId = "";
+  let neg = null;          // fila de negocios
+  let cats = [];           // filas de categorias
+  let prods = [];          // filas de productos
   let pedidos = [];
-  let productos = [];
-  let ajustes = null;
+  let ultimoAct = "";      // marca de tiempo del servidor para pedir solo cambios
+  let conocidos = null;
   let filtro = "activos";
-  let vista = "pedidos";
-  let conocidos = null;        // ids ya vistos (para avisar pedidos nuevos)
   let pollTimer = null;
   let renderPendiente = false;
-  const ocupados = new Set();  // ids de pedidos con una acción en curso
+  const ocupados = new Set();
+
+  $("#loginPlat").textContent = APP_CONFIG.plataforma || "";
 
   /* =================== SESIÓN =================== */
   function mostrarLogin(msg = "") {
@@ -29,27 +36,64 @@
 
   async function entrar() {
     try {
-      if (!(await A.esAdmin())) {
-        await A.logout();
-        mostrarLogin("Esta cuenta no tiene permisos de administrador.");
-        return;
-      }
+      [negocios, esPlat] = await Promise.all([A.misNegocios(), A.esPlataforma()]);
     } catch (e) {
-      if (e.code === "RED") { mostrarLogin("📶 Sin conexión con el servidor. Intenta de nuevo."); return; }
+      if (e.code === "RED") { mostrarLogin("Sin conexión con el servidor. Intenta de nuevo."); return; }
       await A.logout();
       mostrarLogin(e.code === "SESION" ? "Tu sesión expiró. Vuelve a ingresar." : "No se pudo verificar tu cuenta.");
       return;
     }
+    if (!negocios.length) {
+      if (esPlat) { location.href = "plataforma.html"; return; }
+      await A.logout();
+      mostrarLogin("Tu cuenta no tiene ningún negocio asignado.");
+      return;
+    }
+    const pedido = new URLSearchParams(location.search).get("negocio");
+    let guardado = ""; try { guardado = localStorage.getItem("cd_neg_sel") || ""; } catch {}
+    const elegido = [pedido, guardado].find(id => UUID_RE.test(id || "") && negocios.some(n => n.id === id)) || negocios[0].id;
+
+    $("#negSelect").innerHTML = negocios.map(n => `<option value="${esc(n.id)}">${esc(n.nombre)}</option>`).join("");
+    $("#negSelect").hidden = negocios.length < 2;
+    $("#platLink").hidden = !esPlat;
     $("#loginView").hidden = true;
     $("#appView").hidden = false;
-    $("#demoBanner").hidden = Store.modo !== "demo";
-    $("#userEmail").textContent = A.user()?.email || "";
-    await Promise.all([cargarCatalogo(), cargarPedidos(true)]);
+    await abrirNegocio(elegido);
+  }
+
+  $("#negSelect").addEventListener("change", e => abrirNegocio(e.target.value));
+
+  async function abrirNegocio(id) {
+    if (!negocios.some(n => n.id === id)) return;
+    detenerPoll();
+    negId = id;
+    try { localStorage.setItem("cd_neg_sel", id); } catch {}
+    $("#negSelect").value = id;
+    pedidos = []; conocidos = null; ultimoAct = "";
+    $("#orders").innerHTML = "";
+    try {
+      [neg, cats, prods] = await Promise.all([A.negocio(id), A.categorias(id), A.productos(id)]);
+    } catch (e) { manejarError(e); return; }
+    pintarCabecera();
+    renderCarta();
+    llenarFormNegocio();
+    await cargarPedidos(true);
     iniciarPoll();
   }
 
+  function pintarCabecera() {
+    const n = U.cleanNegocio(neg);
+    U.aplicarTema(n.color1, n.color2);
+    const logo = Store.mediaUrl(n.logo);
+    $("#adminBrand").innerHTML = logo ? `<img src="${esc(logo)}" alt="${esc(n.nombre)}" class="brand-logo">` : `<b>${esc(n.nombre)}</b>`;
+    $("#verCarta").href = enlaceCarta();
+    document.title = `Panel · ${n.nombre}`;
+  }
+  const enlaceCarta = () => new URL(`./?n=${encodeURIComponent(neg?.slug || "")}`, location.href).href;
+
   $("#loginForm").addEventListener("submit", async e => {
     e.preventDefault();
+    if (!Store.configurado) { $("#loginMsg").textContent = "Servidor sin configurar (js/config.js)."; return; }
     const email = $("#loginEmail").value.trim();
     const pass = $("#loginPass").value;
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !pass) { $("#loginMsg").textContent = "Escribe tu correo y contraseña."; return; }
@@ -60,68 +104,72 @@
       $("#loginPass").value = "";
       await entrar();
     } catch (err) {
-      $("#loginMsg").textContent = err.code === "RED" ? "📶 Sin conexión. Intenta de nuevo." : "Correo o contraseña incorrectos.";
-    } finally {
-      btn.disabled = false; btn.textContent = "Ingresar";
-    }
+      $("#loginMsg").textContent = err.code === "RED" ? "Sin conexión. Intenta de nuevo." : "Correo o contraseña incorrectos.";
+    } finally { btn.disabled = false; btn.textContent = "Ingresar"; }
   });
 
   $("#logoutBtn").addEventListener("click", async () => {
-    if (Store.modo === "demo") { toast("En modo demo no hay sesión"); return; }
     await A.logout();
-    pedidos = []; conocidos = null;
-    $("#orders").innerHTML = "";
+    pedidos = []; conocidos = null; neg = null;
     mostrarLogin("Sesión cerrada.");
   });
 
-  /** Manejo común de errores en acciones del panel. */
   function manejarError(e) {
     if (e?.code === "SESION") { A.logout(); mostrarLogin("Tu sesión expiró. Vuelve a ingresar."); return; }
-    if (e?.code === "PERMISO") { toast("⛔ No tienes permiso para esta acción", 3500); return; }
-    if (e?.code === "ALMACENAMIENTO") { toast("No se pudo guardar en este navegador", 3500); return; }
-    toast(mensajeError(e), 3500);
+    toast(mensajeError(e), 3800, "warning");
   }
 
   /* =================== NAVEGACIÓN =================== */
   $(".admin-tabs").addEventListener("click", e => {
     const b = e.target.closest("[data-view]"); if (!b) return;
-    vista = b.dataset.view;
     $$(".admin-tabs .tab").forEach(t => { t.classList.toggle("active", t === b); t.setAttribute("aria-selected", t === b); });
-    $$(".admin-view").forEach(v => { v.hidden = v.id !== `view-${vista}`; });
-    if (vista === "carta" || vista === "ajustes") cargarCatalogo();
+    $$(".admin-view").forEach(v => { v.hidden = v.id !== `view-${b.dataset.view}`; });
   });
-
   $("#orderFilters").addEventListener("click", e => {
     const b = e.target.closest("[data-f]"); if (!b) return;
     filtro = b.dataset.f;
     $$("#orderFilters .tab").forEach(t => t.classList.toggle("active", t === b));
     renderPedidos(true);
   });
-  $("#rango").addEventListener("change", () => cargarPedidos(false));
+  $("#rango").addEventListener("change", () => cargarPedidos(true));
 
   /* =================== PEDIDOS =================== */
   const inicioHoy = () => { const d = new Date(); d.setHours(0, 0, 0, 0); return d; };
-  function desdeISO() {
-    if ($("#rango").value === "7") return new Date(Date.now() - 7 * 864e5).toISOString();
-    return inicioHoy().toISOString();
-  }
+  const desdeISO = () => $("#rango").value === "7" ? new Date(Date.now() - 7 * 864e5).toISOString() : inicioHoy().toISOString();
+  const maxAct = (lista, base) => lista.reduce((m, p) => (p.actualizado && Date.parse(p.actualizado) > Date.parse(m || 0) ? p.actualizado : m), base);
 
-  let cargandoPedidos = false;
-  async function cargarPedidos(primera) {
-    if (cargandoPedidos) return;
-    cargandoPedidos = true;
+  let cargandoPed = false;
+  async function cargarPedidos(completo) {
+    if (cargandoPed || !negId) return;
+    cargandoPed = true;
+    const id = negId;
     try {
-      const data = await A.pedidos(desdeISO());
-      pedidos = (Array.isArray(data) ? data : []).filter(p => p && Number.isInteger(Number(p.id)));
-      detectarNuevos(primera);
+      if (completo || !ultimoAct) {
+        const desde = desdeISO();
+        const data = await A.pedidos(id, desde);
+        if (id !== negId) return;
+        pedidos = (Array.isArray(data) ? data : []).filter(p => p && Number.isSafeInteger(Number(p.id)));
+        ultimoAct = maxAct(pedidos, desde);
+        detectarNuevos(true);
+      } else {
+        // Solo lo que cambió desde la última consulta (normalmente 0 filas = casi 0 bytes)
+        const cambios = await A.pedidosCambios(id, ultimoAct);
+        if (id !== negId || !Array.isArray(cambios)) return;
+        const desde = Date.parse(desdeISO());
+        for (const c of cambios) {
+          const i = pedidos.findIndex(p => p.id === c.id);
+          if (i >= 0) pedidos[i] = c;
+          else if (Date.parse(c.creado) >= desde) pedidos.unshift(c);
+        }
+        ultimoAct = maxAct(cambios, ultimoAct);
+        if (cambios.length) detectarNuevos(false);
+      }
       renderPedidos(false);
       $("#syncInfo").textContent = `Actualizado ${fmtHora(new Date().toISOString())}`;
     } catch (e) {
-      if (e.code === "RED") $("#syncInfo").textContent = "📶 Sin conexión, reintentando…";
+      if (e.code === "RED") $("#syncInfo").textContent = "Sin conexión, reintentando…";
       else manejarError(e);
-    } finally {
-      cargandoPedidos = false;
-    }
+    } finally { cargandoPed = false; }
   }
 
   function detectarNuevos(primera) {
@@ -129,7 +177,7 @@
     if (conocidos && !primera) {
       const nuevos = pedidos.filter(p => !conocidos.has(p.id) && p.estado === "recibido");
       if (nuevos.length) {
-        toast(`🔔 ${nuevos.length === 1 ? "Nuevo pedido" : `${nuevos.length} pedidos nuevos`}`, 4000);
+        toast(nuevos.length === 1 ? "Nuevo pedido" : `${nuevos.length} pedidos nuevos`, 4000, "bell");
         if ($("#sonido").checked) beep();
       }
     }
@@ -152,12 +200,13 @@
       });
     } catch {}
   }
-  // El audio necesita una interacción previa del usuario
-  document.addEventListener("click", () => { try { audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)(); audioCtx.resume(); } catch {} }, { once: true });
+  document.addEventListener("click", () => {
+    try { audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)(); audioCtx.resume(); } catch {}
+  }, { once: true });
 
   const hace = iso => {
     const m = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 60000));
-    return m < 1 ? "ahora" : m < 60 ? `hace ${m} min` : fmtFecha(iso);
+    return !Number.isFinite(m) ? "" : m < 1 ? "ahora" : m < 60 ? `hace ${m} min` : fmtFecha(iso);
   };
   const siguiente = p => {
     const flujo = FLUJO[p.tipo] || FLUJO.delivery;
@@ -165,8 +214,8 @@
     return i >= 0 && i < flujo.length - 1 ? flujo[i + 1] : null;
   };
   const textoBoton = {
-    confirmado: "✅ Confirmar", preparando: "👨‍🍳 A preparación", listo: "🛍️ Listo para recoger",
-    en_camino: "🛵 Enviar con repartidor", entregado: "🎉 Marcar entregado"
+    confirmado: ["check-circle", "Confirmar"], preparando: ["chef", "A preparación"], listo: ["bag", "Listo para recoger"],
+    en_camino: ["moto", "Enviar con repartidor"], entregado: ["house-check", "Marcar entregado"]
   };
 
   function kpis() {
@@ -177,59 +226,55 @@
     $("#kpiVentas").textContent = money(deHoy.reduce((s, p) => s + toCents(p.total), 0));
     $("#kpiDelivery").textContent = money(deHoy.reduce((s, p) => s + toCents(p.costo_delivery), 0));
     $("#kpiActivos").textContent = activos.length;
-    const pill = $("#pillActivos");
-    pill.textContent = activos.length; pill.hidden = activos.length === 0;
+    $("#pillActivos").textContent = activos.length;
+    $("#pillActivos").hidden = !activos.length;
     const nuevos = pedidos.filter(p => p.estado === "recibido").length;
-    document.title = `${nuevos ? `(${nuevos}) ` : ""}Panel Admin · Antojitos al Paso`;
+    document.title = `${nuevos ? `(${nuevos}) ` : ""}Panel · ${neg?.nombre || ""}`;
   }
 
   function tarjetaPedido(p) {
     const est = ESTADOS[p.estado] || ESTADOS.recibido;
     const sig = siguiente(p);
-    const esDelivery = p.tipo === "delivery";
-    const ocupado = ocupados.has(p.id);
+    const esDel = p.tipo === "delivery";
+    const ocu = ocupados.has(p.id) ? "disabled" : "";
     const tel = String(p.telefono || "").replace(/\D/g, "");
     const items = (Array.isArray(p.items) ? p.items : []).map(it =>
       `<li><b>${esc(it.qty)}×</b> ${esc(it.nombre)} <span>${money(toCents(it.precio) * Number(it.qty || 0))}</span></li>`).join("");
-    const trackLink = new URL(`seguimiento.html?c=${encodeURIComponent(p.codigo)}`, location.href).href;
-    const msgCliente = `Hola ${p.nombre} 👋, te escribimos de ${NEGOCIO.nombre} por tu pedido #${p.codigo}. Síguelo aquí: ${trackLink}`;
-    const mapa = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${p.direccion}, Catacaos, Piura`)}`;
+    const track = new URL(`seguimiento.html?c=${encodeURIComponent(p.codigo)}`, location.href).href;
+    const msg = `Hola ${p.nombre}, te escribimos de ${neg?.nombre || ""} por tu pedido #${p.codigo}. Síguelo aquí: ${track}`;
+    const mapa = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent([p.direccion, neg?.ciudad].filter(Boolean).join(", "))}`;
     const final = FINALES.has(p.estado);
-
     return `
     <article class="order st-${esc(p.estado)}" data-id="${Number(p.id)}">
       <header class="order-head">
-        <div>
-          <b class="order-num">#${esc(p.codigo)}</b>
-          <span class="muted small">${esc(hace(p.creado))}</span>
-        </div>
-        <span class="status st-${esc(p.estado)}">${est.icon} ${esc(est.corto)}</span>
+        <div><b class="order-num">#${esc(p.codigo)}</b><span class="muted small">${esc(hace(p.creado))}</span></div>
+        <span class="status st-${esc(p.estado)}">${ICON(est.icon)} ${esc(est.corto)}</span>
       </header>
       <div class="order-meta">
-        <span class="tag-type">${esDelivery ? "🛵 Delivery" : "🏪 Recojo"}</span>
-        <span>💳 ${esc(p.pago)}</span>
+        <span class="tag-type">${ICON(esDel ? "moto" : "store")} ${esDel ? "Delivery" : "Recojo"}</span>
+        <span class="icon-line">${ICON(PAGOS[p.pago] || "wallet")} ${esc(p.pago)}</span>
       </div>
       <div class="order-client">
-        <b>👤 ${esc(p.nombre)}</b>
-        ${/^9\d{8}$/.test(tel) ? `<span class="contact"><a href="tel:+51${tel}">📞 ${esc(tel)}</a> · <a href="${esc(wspLink(msgCliente, "51" + tel))}" target="_blank" rel="noopener noreferrer">💬 WhatsApp</a></span>` : ""}
-        ${esDelivery && p.direccion ? `<a class="addr" href="${esc(mapa)}" target="_blank" rel="noopener noreferrer">📍 ${esc(p.direccion)}</a>` : ""}
-        ${p.nota ? `<p class="note">📝 ${esc(p.nota)}</p>` : ""}
+        <b class="icon-line">${ICON("user")} ${esc(p.nombre)}</b>
+        ${/^9\d{8}$/.test(tel) ? `<span class="contact"><a href="tel:+51${tel}">${ICON("phone")} ${esc(tel)}</a><a href="${esc(wspLink(msg, tel))}" target="_blank" rel="noopener noreferrer">${ICON("whatsapp")} WhatsApp</a></span>` : ""}
+        ${esDel && p.direccion ? `<a class="addr" href="${esc(mapa)}" target="_blank" rel="noopener noreferrer">${ICON("pin")} ${esc(p.direccion)}</a>` : ""}
+        ${p.nota ? `<p class="note">${ICON("note")} ${esc(p.nota)}</p>` : ""}
       </div>
       <ul class="order-items">${items}</ul>
       <div class="order-total">
-        ${esDelivery ? `<span class="muted small">Subtotal ${money(toCents(p.subtotal))} + delivery ${money(toCents(p.costo_delivery))}</span>` : ""}
+        ${esDel ? `<span class="muted small">Subtotal ${money(toCents(p.subtotal))} + delivery ${money(toCents(p.costo_delivery))}</span>` : ""}
         <b>${money(toCents(p.total))}</b>
       </div>
-      ${esDelivery && !final ? `
+      ${esDel && !final ? `
       <div class="rider-form">
-        <input class="field field-sm" data-rider="nombre" maxlength="60" placeholder="Repartidor" value="${esc(p.repartidor_nombre || "")}" aria-label="Nombre del repartidor" />
-        <input class="field field-sm" data-rider="telefono" maxlength="9" inputmode="numeric" placeholder="Celular" value="${esc(p.repartidor_telefono || "")}" aria-label="Celular del repartidor" />
-        <button class="btn btn-ghost btn-sm" type="button" data-accion="rider" ${ocupado ? "disabled" : ""}>Guardar</button>
-      </div>` : esDelivery && p.repartidor_nombre ? `<p class="muted small">🛵 Repartidor: ${esc(p.repartidor_nombre)}</p>` : ""}
+        <input class="field field-sm" data-rider="nombre" maxlength="60" placeholder="Repartidor" value="${esc(p.repartidor_nombre || "")}" aria-label="Nombre del repartidor">
+        <input class="field field-sm" data-rider="telefono" maxlength="9" inputmode="numeric" placeholder="Celular" value="${esc(p.repartidor_telefono || "")}" aria-label="Celular del repartidor">
+        <button class="btn btn-ghost btn-sm" type="button" data-accion="rider" ${ocu}>Guardar</button>
+      </div>` : esDel && p.repartidor_nombre ? `<p class="muted small icon-line">${ICON("moto")} Repartidor: ${esc(p.repartidor_nombre)}</p>` : ""}
       ${!final ? `
       <div class="order-actions">
-        ${sig ? `<button class="btn btn-primary btn-sm" type="button" data-accion="estado" data-estado="${esc(sig)}" ${ocupado ? "disabled" : ""}>${esc(textoBoton[sig] || sig)}</button>` : ""}
-        <button class="btn btn-danger btn-sm" type="button" data-accion="cancelar" ${ocupado ? "disabled" : ""}>Cancelar</button>
+        ${sig ? `<button class="btn btn-primary btn-sm" type="button" data-accion="estado" data-estado="${esc(sig)}" ${ocu}>${ICON(textoBoton[sig][0])} ${esc(textoBoton[sig][1])}</button>` : ""}
+        <button class="btn btn-danger btn-sm" type="button" data-accion="cancelar" ${ocu}>Cancelar</button>
       </div>` : ""}
     </article>`;
   }
@@ -237,16 +282,10 @@
   function renderPedidos(forzar) {
     kpis();
     const cont = $("#orders");
-    // No re-pintar mientras el admin escribe (no perder lo que tipea)
-    if (!forzar && cont.contains(document.activeElement) && document.activeElement.matches("input")) {
-      renderPendiente = true;
-      return;
-    }
+    if (!forzar && cont.contains(document.activeElement) && document.activeElement.matches("input")) { renderPendiente = true; return; }
     renderPendiente = false;
-    const lista = pedidos.filter(p =>
-      filtro === "todos" ? true : filtro === "activos" ? !FINALES.has(p.estado) : p.estado === filtro);
-    // Activos: los más antiguos primero (orden de atención)
-    if (filtro === "activos") lista.sort((a, b) => Date.parse(a.creado) - Date.parse(b.creado));
+    const lista = pedidos.filter(p => filtro === "todos" ? true : filtro === "activos" ? !FINALES.has(p.estado) : p.estado === filtro);
+    lista.sort((a, b) => filtro === "activos" ? Date.parse(a.creado) - Date.parse(b.creado) : Date.parse(b.creado) - Date.parse(a.creado));
     cont.innerHTML = lista.map(tarjetaPedido).join("");
     $("#ordersEmpty").hidden = lista.length > 0;
   }
@@ -254,27 +293,17 @@
     setTimeout(() => { if (renderPendiente && !$("#orders").contains(document.activeElement)) renderPedidos(true); }, 150);
   });
 
-  async function actualizarPedido(id, patch, okMsg) {
+  async function actualizarPedido(id, patch, okMsg, okIcon) {
     if (ocupados.has(id)) return;
-    ocupados.add(id);
-    renderPedidos(true);
+    ocupados.add(id); renderPedidos(true);
     try {
       const r = await A.actualizarPedido(id, patch);
       const i = pedidos.findIndex(p => p.id === id);
       if (i >= 0 && r) pedidos[i] = { ...pedidos[i], ...r };
-      if (okMsg) toast(okMsg);
-    } catch (e) {
-      manejarError(e);
-    } finally {
-      ocupados.delete(id);
-      renderPedidos(true);
-    }
-  }
-
-  function leerRider(card) {
-    const nombre = $('[data-rider="nombre"]', card)?.value.replace(/\s+/g, " ").trim() ?? "";
-    const tel = ($('[data-rider="telefono"]', card)?.value ?? "").replace(/\D/g, "");
-    return { nombre, tel };
+      if (r?.actualizado && Date.parse(r.actualizado) > Date.parse(ultimoAct || 0)) ultimoAct = r.actualizado;
+      if (okMsg) toast(okMsg, 2200, okIcon);
+    } catch (e) { manejarError(e); }
+    finally { ocupados.delete(id); renderPedidos(true); }
   }
 
   $("#orders").addEventListener("click", e => {
@@ -284,148 +313,407 @@
     const p = pedidos.find(x => x.id === id);
     if (!p) return;
     const accion = b.dataset.accion;
-
     if (accion === "cancelar") {
-      if (!confirm(`¿Cancelar el pedido #${p.codigo} de ${p.nombre}?`)) return;
-      actualizarPedido(id, { estado: "cancelado" }, "Pedido cancelado");
+      if (confirm(`¿Cancelar el pedido #${p.codigo} de ${p.nombre}?`)) actualizarPedido(id, { estado: "cancelado" }, "Pedido cancelado", "x-circle");
       return;
     }
-
     if (accion === "rider" || (accion === "estado" && b.dataset.estado === "en_camino")) {
       if (accion === "estado" && siguiente(p) !== "en_camino") return;
-      const { nombre, tel } = leerRider(card);
-      if (nombre.length < 2 || nombre.length > 60) { toast("Escribe el nombre del repartidor"); $('[data-rider="nombre"]', card)?.focus(); return; }
-      if (tel && !/^9\d{8}$/.test(tel)) { toast("Celular del repartidor inválido (9 dígitos)"); $('[data-rider="telefono"]', card)?.focus(); return; }
+      const nombre = ($('[data-rider="nombre"]', card)?.value || "").replace(/\s+/g, " ").trim();
+      const tel = ($('[data-rider="telefono"]', card)?.value || "").replace(/\D/g, "");
+      if (nombre.length < 2 || nombre.length > 60) { toast("Escribe el nombre del repartidor", 2400, "warning"); $('[data-rider="nombre"]', card)?.focus(); return; }
+      if (tel && !/^9\d{8}$/.test(tel)) { toast("Celular del repartidor inválido (9 dígitos)", 2400, "warning"); $('[data-rider="telefono"]', card)?.focus(); return; }
       const patch = { repartidor_nombre: nombre, repartidor_telefono: tel };
       if (accion === "estado") patch.estado = "en_camino";
-      actualizarPedido(id, patch, accion === "rider" ? "Repartidor guardado" : "🛵 Pedido en camino");
+      actualizarPedido(id, patch, accion === "rider" ? "Repartidor guardado" : "Pedido en camino", "moto");
       return;
     }
-
     if (accion === "estado") {
       const nuevo = b.dataset.estado;
-      if (!ESTADOS[nuevo] || nuevo !== siguiente(p)) return;   // solo el siguiente paso válido
-      actualizarPedido(id, { estado: nuevo }, `${ESTADOS[nuevo].icon} ${ESTADOS[nuevo].corto}`);
+      if (!ESTADOS[nuevo] || nuevo !== siguiente(p)) return;
+      actualizarPedido(id, { estado: nuevo }, ESTADOS[nuevo].corto, ESTADOS[nuevo].icon);
     }
   });
 
-  /* =================== POLLING =================== */
   function iniciarPoll() {
     detenerPoll();
-    pollTimer = setInterval(() => {
-      if (document.hidden || $("#appView").hidden) return;
-      cargarPedidos(false);
-    }, POLL_MS);
+    pollTimer = setInterval(() => { if (!document.hidden && !$("#appView").hidden) cargarPedidos(false); }, POLL_MS);
   }
   function detenerPoll() { clearInterval(pollTimer); pollTimer = null; }
-  document.addEventListener("visibilitychange", () => {
-    if (!document.hidden && !$("#appView").hidden) cargarPedidos(false);
-  });
-  addEventListener("storage", e => {
-    if (Store.modo === "demo" && Store.demoKeys.includes(e.key) && !$("#appView").hidden) { cargarPedidos(false); cargarCatalogo(); }
-  });
+  document.addEventListener("visibilitychange", () => { if (!document.hidden && !$("#appView").hidden && negId) cargarPedidos(false); });
 
-  /* =================== CARTA Y STOCK =================== */
-  async function cargarCatalogo() {
-    try {
-      const c = await Store.catalogo();
-      productos = c.productos;
-      ajustes = c.ajustes;
-      renderProductos();
-      renderAjustes();
-    } catch (e) { manejarError(e); }
-  }
+  /* =================== CARTA: CATEGORÍAS =================== */
+  const catNombre = id => cats.find(c => c.id === id)?.nombre || "";
 
-  function renderProductos() {
+  function renderCarta() {
+    $("#catList").innerHTML = cats.map((c, i) => `
+      <div class="cat-row" data-cid="${Number(c.id)}">
+        <button class="icon-pick-btn" type="button" data-cat-icono title="Cambiar icono">${ICON(c.icono)}</button>
+        <input class="field field-sm" data-cat-nombre maxlength="40" value="${esc(c.nombre)}" aria-label="Nombre de la categoría">
+        <span class="muted small">${prods.filter(p => p.categoria_id === c.id).length} platos</span>
+        <button class="icon-btn" type="button" data-cat-mover="-1" ${i === 0 ? "disabled" : ""} aria-label="Subir">${ICON("arrow-up")}</button>
+        <button class="icon-btn" type="button" data-cat-mover="1" ${i === cats.length - 1 ? "disabled" : ""} aria-label="Bajar">${ICON("arrow-down")}</button>
+        <button class="icon-btn danger" type="button" data-cat-borrar aria-label="Eliminar categoría">${ICON("trash")}</button>
+      </div>`).join("") || `<p class="muted small">Crea tu primera categoría (ej: Pollos, Bebidas).</p>`;
+
+    $("#prodCount").textContent = `(${prods.length})`;
     const cont = $("#adminProducts");
     if (cont.contains(document.activeElement) && document.activeElement.matches("input")) return;
-    cont.innerHTML = CATEGORIAS.filter(c => c.id !== "todos").map(c => {
-      const ps = productos.filter(p => p.cat === c.id);
-      if (!ps.length) return "";
+    cont.innerHTML = cats.map(c => {
+      const ps = prods.filter(p => p.categoria_id === c.id).sort((a, b) => a.orden - b.orden || a.id - b.id);
       const agot = ps.filter(p => !p.disponible).length;
-      return `<h3 class="admin-cat">${esc(c.icono)} ${esc(c.nombre)} ${agot ? `<span class="pill red">${agot} agotado${agot > 1 ? "s" : ""}</span>` : ""}</h3>
-      ${ps.map(p => `
-        <div class="prod-row ${p.disponible ? "" : "is-out"}" data-pid="${p.id}">
-          <div class="prod-thumb">${p.img ? `<img src="${esc(p.img)}" alt="" loading="lazy" data-emoji="${esc(p.emoji)}" data-fallback-class="ci-emoji-txt">` : `<span class="ci-emoji-txt">${esc(p.emoji)}</span>`}</div>
-          <div class="prod-name"><b>${esc(p.nombre)}</b><span class="muted small">${p.disponible ? "Disponible" : "Agotado"}</span></div>
-          <label class="price-edit"><span>S/</span><input class="field field-sm" type="number" min="0" max="9999" step="0.10" inputmode="decimal" value="${(p.cents / 100).toFixed(2)}" data-campo="precio" aria-label="Precio de ${esc(p.nombre)}"></label>
-          <select class="field field-sm" data-campo="tag" aria-label="Etiqueta de ${esc(p.nombre)}">
-            <option value="" ${p.tag === "" ? "selected" : ""}>Sin etiqueta</option>
-            ${Object.entries(TAGS).map(([k, v]) => `<option value="${k}" ${p.tag === k ? "selected" : ""}>${esc(v)}</option>`).join("")}
-          </select>
-          <label class="stock-toggle" title="Disponible / Agotado"><input type="checkbox" class="toggle" data-campo="disponible" ${p.disponible ? "checked" : ""} aria-label="${esc(p.nombre)} disponible"></label>
-        </div>`).join("")}`;
+      return `<h3 class="admin-cat">${ICON(c.icono)} ${esc(c.nombre)} ${agot ? `<span class="pill red">${agot} agotado${agot > 1 ? "s" : ""}</span>` : ""}</h3>
+      ${ps.map((p, i) => {
+        const src = Store.mediaUrl(p.img);
+        return `
+        <div class="prod-row ${p.disponible ? "" : "is-out"}" data-pid="${Number(p.id)}">
+          <div class="prod-thumb">${src ? `<img src="${esc(src)}" alt="" loading="lazy" data-icon="${esc(p.icono)}">` : `<span class="ph-icon">${ICON(p.icono)}</span>`}</div>
+          <div class="prod-name"><b>${esc(p.nombre)}</b><span class="muted small">${p.disponible ? "Disponible" : "Agotado"}${p.tag ? ` · ${esc(TAGS[p.tag]?.label || "")}` : ""}</span></div>
+          <label class="price-edit"><span>S/</span><input class="field field-sm" type="number" min="0" max="9999" step="0.10" inputmode="decimal" value="${Number(p.precio).toFixed(2)}" data-precio aria-label="Precio de ${esc(p.nombre)}"></label>
+          <div class="row-actions">
+            <button class="icon-btn" type="button" data-mover="-1" ${i === 0 ? "disabled" : ""} aria-label="Subir">${ICON("arrow-up")}</button>
+            <button class="icon-btn" type="button" data-mover="1" ${i === ps.length - 1 ? "disabled" : ""} aria-label="Bajar">${ICON("arrow-down")}</button>
+            <button class="icon-btn" type="button" data-editar aria-label="Editar ${esc(p.nombre)}">${ICON("note")}</button>
+          </div>
+          <label class="stock-toggle" title="Disponible / Agotado"><input type="checkbox" class="toggle" data-disp ${p.disponible ? "checked" : ""} aria-label="${esc(p.nombre)} disponible"></label>
+        </div>`;
+      }).join("") || `<p class="muted small">Sin platos en esta categoría.</p>`}`;
     }).join("");
   }
 
-  const guardandoProd = new Set();
-  $("#adminProducts").addEventListener("change", async e => {
-    const el = e.target.closest("[data-campo]"); if (!el) return;
-    const row = el.closest("[data-pid]");
-    const id = Number(row?.dataset.pid);
-    const p = productos.find(x => x.id === id);
-    if (!p) return;
-    const campo = el.dataset.campo;
-    let patch;
-    if (campo === "disponible") patch = { disponible: el.checked };
-    else if (campo === "tag") { if (!(el.value === "" || TAGS[el.value])) return; patch = { tag: el.value }; }
-    else if (campo === "precio") {
-      const v = Number(el.value);
-      if (!Number.isFinite(v) || v < 0 || v > 9999) { toast("Precio inválido (0 a 9999)"); el.value = (p.cents / 100).toFixed(2); return; }
-      const precio = Math.round(v * 100) / 100;
-      if (toCents(precio) === p.cents) { el.value = precio.toFixed(2); return; }
-      if (precio === 0 && !confirm(`¿Poner ${p.nombre} a S/ 0.00?`)) { el.value = (p.cents / 100).toFixed(2); return; }
-      patch = { precio };
-    } else return;
+  async function conGuardado(fn, okMsg) {
+    try { const r = await fn(); if (okMsg) toast(okMsg, 1800, "check-circle"); return r; }
+    catch (e) { manejarError(e); return null; }
+  }
 
-    if (guardandoProd.has(id)) { toast("Espera, guardando…"); renderProductos(); return; }
-    guardandoProd.add(id);
-    el.disabled = true;
-    try {
-      const r = await A.actualizarProducto(id, patch);
-      const np = U.cleanProduct({ ...p, ...(r || patch), desc: p.desc });
-      if (np) productos[productos.indexOf(p)] = np;
-      toast(campo === "disponible" ? (patch.disponible ? `✅ ${p.nombre} disponible` : `⛔ ${p.nombre} agotado`) : "Guardado");
-    } catch (err) {
-      manejarError(err);
-    } finally {
-      guardandoProd.delete(id);
-      el.disabled = false;
-      if (document.activeElement === el) el.blur();
-      renderProductos();
+  $("#addCat").addEventListener("click", async () => {
+    const nombre = (prompt("Nombre de la nueva categoría:") || "").trim().slice(0, 40);
+    if (!nombre) return;
+    const orden = cats.reduce((m, c) => Math.max(m, c.orden), 0) + 1;
+    const r = await conGuardado(() => A.crearCategoria(negId, { nombre, icono: "plato", orden: Math.min(orden, 9999) }), "Categoría creada");
+    if (r) { cats.push(r); renderCarta(); }
+  });
+
+  $("#catList").addEventListener("change", async e => {
+    const inp = e.target.closest("[data-cat-nombre]"); if (!inp) return;
+    const id = Number(inp.closest("[data-cid]").dataset.cid);
+    const c = cats.find(x => x.id === id);
+    const nombre = inp.value.trim().slice(0, 40);
+    if (!c || !nombre) { inp.value = c?.nombre || ""; return; }
+    if (nombre === c.nombre) return;
+    const r = await conGuardado(() => A.actualizarCategoria(id, { nombre }), "Guardado");
+    if (r) Object.assign(c, r);
+    inp.blur(); renderCarta();
+  });
+
+  $("#catList").addEventListener("click", async e => {
+    const row = e.target.closest("[data-cid]"); if (!row) return;
+    const id = Number(row.dataset.cid);
+    const c = cats.find(x => x.id === id); if (!c) return;
+    if (e.target.closest("[data-cat-icono]")) {
+      const ic = await elegirIcono(c.icono);
+      if (ic && ic !== c.icono) { const r = await conGuardado(() => A.actualizarCategoria(id, { icono: ic }), "Icono cambiado"); if (r) { Object.assign(c, r); renderCarta(); } }
+    } else if (e.target.closest("[data-cat-borrar]")) {
+      if (prods.some(p => p.categoria_id === id)) { toast("Primero mueve o elimina los platos de esta categoría", 3500, "warning"); return; }
+      if (!confirm(`¿Eliminar la categoría "${c.nombre}"?`)) return;
+      const r = await conGuardado(() => A.borrarCategoria(id), "Categoría eliminada");
+      if (r) { cats = cats.filter(x => x.id !== id); renderCarta(); }
+    } else {
+      const b = e.target.closest("[data-cat-mover]"); if (!b || b.disabled) return;
+      await intercambiar(cats, cats.indexOf(c), Number(b.dataset.catMover), A.actualizarCategoria);
     }
   });
 
-  /* =================== AJUSTES =================== */
-  function renderAjustes() {
-    if (!ajustes || $("#settingsForm").contains(document.activeElement)) return;
-    $("#setAbierta").checked = ajustes.tienda_abierta;
-    $("#setDelivery").value = Number(ajustes.costo_delivery).toFixed(2);
-    $("#setMensaje").value = ajustes.mensaje;
+  /** Intercambia el orden de dos elementos (2 actualizaciones pequeñas). */
+  async function intercambiar(lista, i, dir, actualizar) {
+    const j = i + dir;
+    if (j < 0 || j >= lista.length) return;
+    const a = lista[i], b = lista[j];
+    let oa = b.orden, ob = a.orden;
+    if (oa === ob) { oa = j; ob = i; }
+    try {
+      const [ra, rb] = await Promise.all([actualizar(a.id, { orden: oa }), actualizar(b.id, { orden: ob })]);
+      Object.assign(a, ra); Object.assign(b, rb);
+      lista.sort((x, y) => x.orden - y.orden || x.id - y.id);
+    } catch (e) { manejarError(e); }
+    renderCarta();
   }
 
-  $("#settingsForm").addEventListener("submit", async e => {
-    e.preventDefault();
-    const costo = Number($("#setDelivery").value);
-    if (!Number.isFinite(costo) || costo < 0 || costo > 100) { toast("Costo de delivery inválido (0 a 100)"); $("#setDelivery").focus(); return; }
-    const patch = {
-      tienda_abierta: $("#setAbierta").checked,
-      costo_delivery: Math.round(costo * 100) / 100,
-      mensaje: $("#setMensaje").value.trim().slice(0, 200)
-    };
-    const btn = $("#saveSettings");
-    btn.disabled = true;
+  /* =================== CARTA: PLATOS =================== */
+  $("#adminProducts").addEventListener("change", async e => {
+    const row = e.target.closest("[data-pid]"); if (!row) return;
+    const id = Number(row.dataset.pid);
+    const p = prods.find(x => x.id === id); if (!p) return;
+    const el = e.target;
+    let patch;
+    if (el.matches("[data-disp]")) patch = { disponible: el.checked };
+    else if (el.matches("[data-precio]")) {
+      const v = Number(el.value);
+      if (!Number.isFinite(v) || v < 0 || v > 9999) { toast("Precio inválido (0 a 9999)", 2400, "warning"); el.value = Number(p.precio).toFixed(2); return; }
+      const precio = Math.round(v * 100) / 100;
+      if (toCents(precio) === toCents(p.precio)) { el.value = precio.toFixed(2); return; }
+      if (precio === 0 && !confirm(`¿Poner ${p.nombre} a S/ 0.00?`)) { el.value = Number(p.precio).toFixed(2); return; }
+      patch = { precio };
+    } else return;
+    el.disabled = true;
+    const r = await conGuardado(() => A.actualizarProducto(id, patch),
+      "disponible" in patch ? (patch.disponible ? `${p.nombre} disponible` : `${p.nombre} agotado`) : "Precio guardado");
+    if (r) Object.assign(p, r);
+    el.disabled = false;
+    if (document.activeElement === el) el.blur();
+    renderCarta();
+  });
+
+  $("#adminProducts").addEventListener("click", async e => {
+    const row = e.target.closest("[data-pid]"); if (!row) return;
+    const p = prods.find(x => x.id === Number(row.dataset.pid)); if (!p) return;
+    if (e.target.closest("[data-editar]")) { abrirEditor(p); return; }
+    const b = e.target.closest("[data-mover]"); if (!b || b.disabled) return;
+    const lista = prods.filter(x => x.categoria_id === p.categoria_id).sort((a, c) => a.orden - c.orden || a.id - c.id);
+    await intercambiar(lista, lista.indexOf(p), Number(b.dataset.mover), A.actualizarProducto);
+  });
+
+  /* ---------- Editor de plato ---------- */
+  const modal = $("#prodModal");
+  let editando = null;        // fila o null (nuevo)
+  let fotoPendiente = null;   // Blob comprimido
+  let fotoQuitar = false;
+  let previewUrl = "";
+  let iconoSel = "plato";
+
+  $("#pTag").innerHTML = `<option value="">Sin etiqueta</option>` +
+    Object.entries(TAGS).map(([k, v]) => `<option value="${k}">${esc(v.label)}</option>`).join("");
+  $("#pIconos").innerHTML = ICON.comida.map(n =>
+    `<button type="button" class="ip" data-icono="${n}" role="radio" aria-checked="false" title="${n}">${ICON(n)}</button>`).join("");
+
+  function pintarPreview() {
+    const prev = $("#pPrev");
+    if (previewUrl) prev.innerHTML = `<img src="${esc(previewUrl)}" alt="">`;
+    else {
+      const src = !fotoQuitar && editando?.img ? Store.mediaUrl(editando.img) : "";
+      prev.innerHTML = src ? `<img src="${esc(src)}" alt="" data-icon="${esc(iconoSel)}">` : `<span class="ph-icon">${ICON(iconoSel)}</span>`;
+    }
+  }
+  function marcarIcono(n) {
+    iconoSel = ICON.valid(n) ? n : "plato";
+    $$("#pIconos .ip").forEach(b => { const on = b.dataset.icono === iconoSel; b.classList.toggle("on", on); b.setAttribute("aria-checked", on); });
+    pintarPreview();
+  }
+  function limpiarPreview() { if (previewUrl) URL.revokeObjectURL(previewUrl); previewUrl = ""; }
+
+  function abrirEditor(p) {
+    if (!cats.length) { toast("Primero crea una categoría", 2600, "warning"); return; }
+    editando = p || null; fotoPendiente = null; fotoQuitar = false; limpiarPreview();
+    $("#prodTitle").textContent = p ? "Editar plato" : "Nuevo plato";
+    $("#pNombre").value = p?.nombre || "";
+    $("#pDesc").value = p?.descripcion || "";
+    $("#pPrecio").value = p ? Number(p.precio).toFixed(2) : "";
+    $("#pCat").innerHTML = cats.map(c => `<option value="${Number(c.id)}">${esc(c.nombre)}</option>`).join("");
+    $("#pCat").value = String(p?.categoria_id || cats[0].id);
+    $("#pTag").value = p?.tag || "";
+    $("#pDisp").checked = p ? !!p.disponible : true;
+    $("#pBorrar").hidden = !p;
+    $("#pFile").value = "";
+    marcarIcono(p?.icono || cats.find(c => c.id === Number($("#pCat").value))?.icono || "plato");
+    modal.hidden = false;
+    document.body.classList.add("no-scroll");
+    setTimeout(() => $("#pNombre").focus(), 50);
+  }
+  function cerrarEditor() { modal.hidden = true; limpiarPreview(); document.body.classList.remove("no-scroll"); }
+  $("#addProd").addEventListener("click", () => abrirEditor(null));
+  modal.addEventListener("click", e => { if (e.target === modal || e.target.closest("[data-cerrar]")) cerrarEditor(); });
+  document.addEventListener("keydown", e => { if (e.key === "Escape" && !modal.hidden) cerrarEditor(); });
+  $("#pIconos").addEventListener("click", e => { const b = e.target.closest("[data-icono]"); if (b) marcarIcono(b.dataset.icono); });
+
+  $("#pFile").addEventListener("change", async e => {
+    const f = e.target.files?.[0]; if (!f) return;
     try {
-      await A.actualizarAjustes(patch);
-      ajustes = { ...ajustes, ...patch };
-      if (document.activeElement) document.activeElement.blur();
-      renderAjustes();
-      toast("✅ Ajustes guardados");
+      toast("Optimizando foto…", 1500, "image");
+      fotoPendiente = await Imagen.plato(f);
+      fotoQuitar = false;
+      limpiarPreview(); previewUrl = URL.createObjectURL(fotoPendiente);
+      pintarPreview();
+      toast(`Foto lista (${Math.round(fotoPendiente.size / 1024)} KB)`, 2000, "check-circle");
     } catch (err) { manejarError(err); }
-    finally { btn.disabled = false; }
+  });
+  $("#pQuitarFoto").addEventListener("click", () => { fotoPendiente = null; fotoQuitar = true; limpiarPreview(); pintarPreview(); });
+
+  let guardandoProd = false;
+  $("#prodForm").addEventListener("submit", async e => {
+    e.preventDefault();
+    if (guardandoProd) return;
+    const nombre = $("#pNombre").value.replace(/\s+/g, " ").trim();
+    const descripcion = $("#pDesc").value.trim();
+    const precio = Math.round(Number($("#pPrecio").value) * 100) / 100;
+    const categoria_id = Number($("#pCat").value);
+    const tag = $("#pTag").value;
+    if (!nombre || nombre.length > 80) { toast("Escribe el nombre del plato", 2400, "warning"); $("#pNombre").focus(); return; }
+    if ($("#pPrecio").value === "" || !Number.isFinite(precio) || precio < 0 || precio > 9999) { toast("Precio inválido", 2400, "warning"); $("#pPrecio").focus(); return; }
+    if (!cats.some(c => c.id === categoria_id)) { toast("Elige una categoría", 2400, "warning"); return; }
+    if (descripcion.length > 300 || !(tag === "" || TAGS[tag])) return;
+
+    guardandoProd = true; $("#pGuardar").disabled = true;
+    let subida = "";
+    try {
+      const anterior = editando?.img || "";
+      let img = fotoQuitar ? "" : anterior;
+      if (fotoPendiente) { subida = await A.subirImagen(negId, fotoPendiente, "plato"); img = subida; }
+      const datos = { nombre, descripcion, precio, categoria_id, tag, icono: iconoSel, img, disponible: $("#pDisp").checked };
+      if (editando) {
+        const r = await A.actualizarProducto(editando.id, datos);
+        Object.assign(editando, r);
+      } else {
+        const orden = prods.filter(p => p.categoria_id === categoria_id).reduce((m, p) => Math.max(m, p.orden), 0) + 1;
+        prods.push(await A.crearProducto(negId, { ...datos, orden: Math.min(orden, 9999) }));
+      }
+      subida = "";
+      if (anterior && anterior !== img) A.borrarImagen(anterior);   // libera almacenamiento
+      toast(editando ? "Plato actualizado" : "Plato creado", 2000, "check-circle");
+      cerrarEditor(); renderCarta();
+    } catch (err) {
+      if (subida) A.borrarImagen(subida);                            // no dejar archivos huérfanos
+      manejarError(err);
+    } finally { guardandoProd = false; $("#pGuardar").disabled = false; }
+  });
+
+  $("#pBorrar").addEventListener("click", async () => {
+    if (!editando || !confirm(`¿Eliminar "${editando.nombre}" de la carta?`)) return;
+    const p = editando;
+    const r = await conGuardado(() => A.borrarProducto(p.id), "Plato eliminado");
+    if (r) {
+      prods = prods.filter(x => x.id !== p.id);
+      if (p.img) A.borrarImagen(p.img);
+      cerrarEditor(); renderCarta();
+    }
+  });
+
+  /* ---------- Selector de icono (categorías) ---------- */
+  function elegirIcono(actual) {
+    return new Promise(resolve => {
+      const wrap = document.createElement("div");
+      wrap.className = "modal";
+      wrap.innerHTML = `<div class="modal-card"><div class="modal-head"><h3>Elige un icono</h3>
+        <button class="icon-btn" type="button" data-x aria-label="Cerrar">${ICON("x")}</button></div>
+        <div class="icon-picker">${ICON.comida.map(n => `<button type="button" class="ip ${n === actual ? "on" : ""}" data-icono="${n}" title="${n}">${ICON(n)}</button>`).join("")}</div></div>`;
+      const fin = v => { wrap.remove(); resolve(v); };
+      wrap.addEventListener("click", e => {
+        const b = e.target.closest("[data-icono]");
+        if (b) fin(b.dataset.icono); else if (e.target === wrap || e.target.closest("[data-x]")) fin(null);
+      });
+      document.body.appendChild(wrap);
+    });
+  }
+
+  /* =================== NEGOCIO =================== */
+  const pend = { logo: null, portada: null };
+  const quitar = { logo: false, portada: false };
+  const prevUrl = { logo: "", portada: "" };
+
+  function pintarImgCampo(campo) {
+    const cont = campo === "logo" ? $("#prevLogo") : $("#prevPortada");
+    const src = prevUrl[campo] || (!quitar[campo] && neg?.[campo] ? Store.mediaUrl(neg[campo]) : "");
+    cont.innerHTML = src ? `<img src="${esc(src)}" alt="">` : `<span class="ph-icon">${ICON("image")}</span>`;
+  }
+  function resetImgs() {
+    for (const k of ["logo", "portada"]) { pend[k] = null; quitar[k] = false; if (prevUrl[k]) URL.revokeObjectURL(prevUrl[k]); prevUrl[k] = ""; pintarImgCampo(k); }
+  }
+
+  function llenarFormNegocio() {
+    if (!neg) return;
+    $("#shareUrl").textContent = enlaceCarta();
+    $("#fAbierta").checked = !!neg.tienda_abierta;
+    $("#fMensaje").value = neg.mensaje || "";
+    $("#fNombre").value = neg.nombre || "";
+    $("#fEslogan").value = neg.eslogan || "";
+    $("#fWhatsapp").value = neg.whatsapp || "";
+    $("#fHorario").value = neg.horario || "";
+    $("#fDireccion").value = neg.direccion || "";
+    $("#fCiudad").value = neg.ciudad || "";
+    $("#fColor1").value = U.HEX_RE.test(neg.color1) ? neg.color1 : "#ffd400";
+    $("#fColor2").value = U.HEX_RE.test(neg.color2) ? neg.color2 : "#e3161b";
+    $("#fDelivery").checked = !!neg.delivery_activo;
+    $("#fCosto").value = Number(neg.costo_delivery || 0).toFixed(2);
+    $("#fRecojo").checked = !!neg.recojo_activo;
+    const metodos = Array.isArray(neg.metodos_pago) ? neg.metodos_pago : [];
+    $("#fPagos").innerHTML = Object.keys(PAGOS).map(m =>
+      `<label class="chk">${ICON(PAGOS[m])}<input type="checkbox" value="${esc(m)}" ${metodos.includes(m) ? "checked" : ""}> ${esc(m)}</label>`).join("");
+    resetImgs();
+  }
+
+  $("#copyLink").addEventListener("click", async () => {
+    try { await navigator.clipboard.writeText(enlaceCarta()); toast("Enlace copiado", 1800, "copy"); }
+    catch { prompt("Copia el enlace:", enlaceCarta()); }
+  });
+
+  $("#negForm").addEventListener("change", async e => {
+    const inp = e.target.closest("[data-subir]"); if (!inp) return;
+    const campo = inp.dataset.subir;
+    const f = inp.files?.[0]; inp.value = "";
+    if (!f || !(campo in pend)) return;
+    try {
+      toast("Optimizando imagen…", 1500, "image");
+      pend[campo] = campo === "logo" ? await Imagen.logo(f) : await Imagen.portada(f);
+      quitar[campo] = false;
+      if (prevUrl[campo]) URL.revokeObjectURL(prevUrl[campo]);
+      prevUrl[campo] = URL.createObjectURL(pend[campo]);
+      pintarImgCampo(campo);
+      toast("Imagen lista: pulsa Guardar", 2400, "check-circle");
+    } catch (err) { manejarError(err); }
+  });
+  $("#negForm").addEventListener("click", e => {
+    const b = e.target.closest("[data-quitar]"); if (!b) return;
+    const campo = b.dataset.quitar;
+    pend[campo] = null; quitar[campo] = true;
+    if (prevUrl[campo]) URL.revokeObjectURL(prevUrl[campo]); prevUrl[campo] = "";
+    pintarImgCampo(campo);
+  });
+
+  let guardandoNeg = false;
+  $("#negForm").addEventListener("submit", async e => {
+    e.preventDefault();
+    if (guardandoNeg || !neg) return;
+    const nombre = $("#fNombre").value.replace(/\s+/g, " ").trim();
+    const whatsapp = $("#fWhatsapp").value.replace(/\D/g, "");
+    const costo = Number($("#fCosto").value);
+    const metodos = $$("#fPagos input:checked").map(i => i.value).filter(m => PAGOS[m]);
+    const del = $("#fDelivery").checked, rec = $("#fRecojo").checked;
+    if (nombre.length < 2 || nombre.length > 60) { toast("El nombre debe tener 2 a 60 caracteres", 2600, "warning"); $("#fNombre").focus(); return; }
+    if (whatsapp && !/^9\d{8}$/.test(whatsapp)) { toast("WhatsApp: 9 dígitos que empiezan con 9", 2600, "warning"); $("#fWhatsapp").focus(); return; }
+    if (!Number.isFinite(costo) || costo < 0 || costo > 100) { toast("Costo de delivery inválido (0 a 100)", 2600, "warning"); $("#fCosto").focus(); return; }
+    if (!del && !rec) { toast("Activa delivery o recojo (al menos uno)", 2600, "warning"); return; }
+    if (!metodos.length) { toast("Elige al menos un método de pago", 2600, "warning"); return; }
+
+    guardandoNeg = true; $("#saveNeg").disabled = true;
+    const subidas = [];
+    try {
+      const patch = {
+        nombre, eslogan: $("#fEslogan").value.trim().slice(0, 120), whatsapp,
+        direccion: $("#fDireccion").value.trim().slice(0, 150), ciudad: $("#fCiudad").value.trim().slice(0, 60),
+        horario: $("#fHorario").value.trim().slice(0, 120),
+        color1: U.HEX_RE.test($("#fColor1").value) ? $("#fColor1").value : "#ffd400",
+        color2: U.HEX_RE.test($("#fColor2").value) ? $("#fColor2").value : "#e3161b",
+        costo_delivery: Math.round(costo * 100) / 100, delivery_activo: del, recojo_activo: rec,
+        metodos_pago: metodos, tienda_abierta: $("#fAbierta").checked, mensaje: $("#fMensaje").value.trim().slice(0, 200)
+      };
+      const viejas = [];
+      for (const k of ["logo", "portada"]) {
+        if (pend[k]) { const path = await A.subirImagen(negId, pend[k], k); subidas.push(path); patch[k] = path; if (neg[k]) viejas.push(neg[k]); }
+        else if (quitar[k]) { patch[k] = ""; if (neg[k]) viejas.push(neg[k]); }
+      }
+      neg = await A.actualizarNegocio(negId, patch);
+      subidas.length = 0;
+      viejas.forEach(p => A.borrarImagen(p));
+      const item = negocios.find(n => n.id === negId); if (item) item.nombre = neg.nombre;
+      pintarCabecera(); llenarFormNegocio();
+      toast("Cambios guardados", 2000, "check-circle");
+    } catch (err) {
+      subidas.forEach(p => A.borrarImagen(p));
+      manejarError(err);
+    } finally { guardandoNeg = false; $("#saveNeg").disabled = false; }
   });
 
   /* =================== INICIO =================== */
-  if (Store.modo === "demo" || A.hasSession()) entrar();
+  if (!Store.configurado) mostrarLogin("Servidor sin configurar (js/config.js).");
+  else if (A.hasSession()) entrar();
   else mostrarLogin();
 })();

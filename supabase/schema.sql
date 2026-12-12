@@ -1,47 +1,122 @@
 -- =====================================================================
---  ANTOJITOS AL PASO · Base de datos (Supabase / PostgreSQL)
+--  CARTA DIGITAL MULTI-NEGOCIO · v2  (Supabase / PostgreSQL)
 --  Ejecuta TODO este archivo en Supabase → SQL Editor → Run.
---  Es seguro volver a ejecutarlo (idempotente).
+--  Es idempotente: puedes volver a ejecutarlo sin perder datos.
+--  Si existe la versión 1 (una sola carta), la migra automáticamente
+--  como el negocio "antojitos" y guarda las tablas viejas como v1_*.
 --
 --  Seguridad:
---   * El público (anon) SOLO puede: leer la carta y ajustes, crear
---     pedidos con crear_pedido() y consultar UN pedido por su código
---     con ver_pedido(). No puede listar pedidos ni ver direcciones.
---   * Los precios y el total los calcula el servidor: el cliente no
---     puede manipular precios ni el costo de delivery.
---   * Solo los usuarios registrados en la tabla "admins" pueden
---     cambiar stock, precios, ajustes y estados de pedidos.
+--   * El público (anon) NO accede a tablas: solo a 4 funciones
+--     (carta_publica, carta_version, crear_pedido, ver_pedido).
+--   * Precios y totales los calcula el servidor.
+--   * Cada negocio solo ve y edita lo suyo (RLS por negocio_id).
+--   * Solo los "plataforma_admins" crean, suspenden o renuevan negocios.
+--
+--  Ahorro de recursos (plan gratis):
+--   * carta_version() devuelve pocos bytes: la carta completa solo se
+--     descarga cuando cambia (el navegador la guarda en caché).
+--   * Los pedidos de más de 120 días se borran solos.
+--   * Límites por negocio: 40 categorías, 300 platos.
+--   * Fotos: bucket "media" público, máx. 300 KB, solo imágenes.
 -- =====================================================================
 
--- ---------- TABLAS ----------
-create table if not exists public.productos (
-  id          int primary key,
-  cat         text not null check (cat in ('brasa','fast','bebidas')),
-  nombre      text not null check (char_length(nombre) between 1 and 80),
-  descripcion text not null default '' check (char_length(descripcion) <= 300),
-  precio      numeric(8,2) not null check (precio >= 0 and precio <= 9999),
-  emoji       text not null default '🍽️' check (char_length(emoji) <= 16),
-  img         text not null default '' check (img ~ '^(img/[a-z0-9._-]+)?$'),
-  tag         text not null default '' check (tag in ('','top','hot','new')),
-  disponible  boolean not null default true,
-  orden       int not null default 0
+-- ---------- 0. MIGRACIÓN DESDE v1 ----------
+do $$
+begin
+  if to_regclass('public.productos') is not null and not exists (
+       select 1 from information_schema.columns
+       where table_schema = 'public' and table_name = 'productos' and column_name = 'negocio_id') then
+    alter table public.productos rename to v1_productos;
+    alter table public.ajustes   rename to v1_ajustes;
+    alter table public.pedidos   rename to v1_pedidos;
+    alter table public.admins    rename to v1_admins;
+    alter index if exists public.productos_pkey       rename to v1_productos_pkey;
+    alter index if exists public.ajustes_pkey         rename to v1_ajustes_pkey;
+    alter index if exists public.pedidos_pkey         rename to v1_pedidos_pkey;
+    alter index if exists public.pedidos_codigo_key   rename to v1_pedidos_codigo_key;
+    alter index if exists public.pedidos_creado_idx   rename to v1_pedidos_creado_idx;
+    alter index if exists public.pedidos_telefono_idx rename to v1_pedidos_telefono_idx;
+    alter index if exists public.admins_pkey          rename to v1_admins_pkey;
+    alter sequence if exists public.pedidos_id_seq    rename to v1_pedidos_id_seq;
+    drop trigger if exists pedidos_antes_update on public.v1_pedidos;
+    drop function if exists public.crear_pedido(jsonb, text, text, text, text, text, text);
+    drop function if exists public.ver_pedido(text);
+    drop function if exists public.es_admin() cascade;
+    revoke all on public.v1_productos, public.v1_ajustes, public.v1_pedidos, public.v1_admins from anon, authenticated;
+  end if;
+end $$;
+
+-- ---------- 1. TABLAS ----------
+create table if not exists public.plataforma_admins (
+  user_id uuid primary key references auth.users(id) on delete cascade
 );
 
-create table if not exists public.ajustes (
-  id             int primary key default 1 check (id = 1),
+create table if not exists public.negocios (
+  id             uuid primary key default gen_random_uuid(),
+  slug           text not null unique check (slug ~ '^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$'),
+  nombre         text not null check (char_length(nombre) between 2 and 60),
+  eslogan        text not null default '' check (char_length(eslogan) <= 120),
+  whatsapp       text not null default '' check (whatsapp ~ '^(9[0-9]{8})?$'),
+  direccion      text not null default '' check (char_length(direccion) <= 150),
+  ciudad         text not null default '' check (char_length(ciudad) <= 60),
+  horario        text not null default '' check (char_length(horario) <= 120),
+  logo           text not null default '' check (logo    ~ '^(img/[a-z0-9._-]+|[0-9a-f-]{36}/[a-z0-9._-]+)?$'),
+  portada        text not null default '' check (portada ~ '^(img/[a-z0-9._-]+|[0-9a-f-]{36}/[a-z0-9._-]+)?$'),
+  color1         text not null default '#ffd400' check (color1 ~ '^#[0-9a-fA-F]{6}$'),
+  color2         text not null default '#e3161b' check (color2 ~ '^#[0-9a-fA-F]{6}$'),
+  costo_delivery numeric(6,2) not null default 0 check (costo_delivery between 0 and 100),
+  delivery_activo boolean not null default true,
+  recojo_activo   boolean not null default true,
+  metodos_pago   text[] not null default '{Efectivo,Yape,Plin}'
+                 check (cardinality(metodos_pago) between 1 and 5
+                        and metodos_pago <@ array['Efectivo','Yape','Plin','Tarjeta','Transferencia']::text[]),
   tienda_abierta boolean not null default true,
-  costo_delivery numeric(6,2) not null default 3.00 check (costo_delivery between 0 and 100),
-  mensaje        text not null default '' check (char_length(mensaje) <= 200)
+  mensaje        text not null default '' check (char_length(mensaje) <= 200),
+  activo         boolean not null default true,
+  vence          date,
+  version        timestamptz not null default now(),
+  creado         timestamptz not null default now(),
+  constraint negocios_algun_tipo check (delivery_activo or recojo_activo)
 );
-insert into public.ajustes (id) values (1) on conflict (id) do nothing;
 
-create table if not exists public.admins (
-  user_id uuid primary key references auth.users(id) on delete cascade,
-  creado  timestamptz not null default now()
+create table if not exists public.miembros (
+  negocio_id uuid not null references public.negocios(id) on delete cascade,
+  user_id    uuid not null references auth.users(id) on delete cascade,
+  rol        text not null default 'owner' check (rol in ('owner','staff')),
+  primary key (negocio_id, user_id)
 );
+create index if not exists miembros_user_idx on public.miembros (user_id);
+
+create table if not exists public.categorias (
+  id         bigint generated always as identity primary key,
+  negocio_id uuid not null references public.negocios(id) on delete cascade,
+  nombre     text not null check (char_length(nombre) between 1 and 40),
+  icono      text not null default 'plato' check (icono ~ '^[a-z0-9-]{2,24}$'),
+  orden      int  not null default 0 check (orden between 0 and 9999),
+  unique (id, negocio_id)
+);
+create index if not exists categorias_negocio_idx on public.categorias (negocio_id, orden);
+
+create table if not exists public.productos (
+  id           bigint generated always as identity primary key,
+  negocio_id   uuid not null references public.negocios(id) on delete cascade,
+  categoria_id bigint not null,
+  nombre       text not null check (char_length(nombre) between 1 and 80),
+  descripcion  text not null default '' check (char_length(descripcion) <= 300),
+  precio       numeric(8,2) not null check (precio >= 0 and precio <= 9999),
+  icono        text not null default 'plato' check (icono ~ '^[a-z0-9-]{2,24}$'),
+  img          text not null default '' check (img ~ '^(img/[a-z0-9._-]+|[0-9a-f-]{36}/[a-z0-9._-]+)?$'),
+  tag          text not null default '' check (tag in ('','top','hot','new')),
+  disponible   boolean not null default true,
+  orden        int not null default 0 check (orden between 0 and 9999),
+  foreign key (categoria_id, negocio_id) references public.categorias (id, negocio_id)
+);
+create index if not exists productos_negocio_idx on public.productos (negocio_id, orden);
+create index if not exists productos_categoria_idx on public.productos (categoria_id, negocio_id);
 
 create table if not exists public.pedidos (
   id                  bigint generated always as identity primary key,
+  negocio_id          uuid not null references public.negocios(id) on delete cascade,
   codigo              text not null unique check (codigo ~ '^[0-9A-F]{10}$'),
   creado              timestamptz not null default now(),
   actualizado         timestamptz not null default now(),
@@ -50,7 +125,7 @@ create table if not exists public.pedidos (
   telefono            text not null check (telefono ~ '^9[0-9]{8}$'),
   direccion           text not null default '' check (char_length(direccion) <= 200),
   nota                text not null default '' check (char_length(nota) <= 300),
-  pago                text not null check (pago in ('Efectivo','Yape','Plin')),
+  pago                text not null check (pago in ('Efectivo','Yape','Plin','Tarjeta','Transferencia')),
   items               jsonb not null,
   subtotal            numeric(10,2) not null check (subtotal >= 0),
   costo_delivery      numeric(6,2)  not null default 0 check (costo_delivery >= 0),
@@ -61,36 +136,76 @@ create table if not exists public.pedidos (
   repartidor_telefono text not null default '' check (repartidor_telefono ~ '^([0-9]{9})?$'),
   historial           jsonb not null default '[]'::jsonb
 );
-create index if not exists pedidos_creado_idx   on public.pedidos (creado desc);
-create index if not exists pedidos_telefono_idx on public.pedidos (telefono, creado desc);
+create index if not exists pedidos_negocio_creado_idx on public.pedidos (negocio_id, creado desc);
+create index if not exists pedidos_negocio_act_idx    on public.pedidos (negocio_id, actualizado);
+create index if not exists pedidos_negocio_tel_idx    on public.pedidos (negocio_id, telefono, creado desc);
 
--- ---------- CARTA INICIAL ----------
-insert into public.productos (id, cat, nombre, descripcion, precio, emoji, img, tag, orden) values
- (1 ,'brasa'  ,'Pollo Entero','Pollo entero a la brasa, dorado al carbón, con papas y ensalada. Ideal para compartir.',57.00,'🍗','img/pollo-entero.webp','top',1),
- (2 ,'brasa'  ,'1/2 Pollo','Medio pollo a la brasa jugoso por dentro y crocante por fuera.',30.00,'🍗','img/pollo-entero.webp','',2),
- (3 ,'brasa'  ,'1/4 de Pollo','Cuarto de pollo a la brasa con papas y ensalada. La porción perfecta para uno.',16.00,'🍗','img/cuarto-pollo.webp','top',3),
- (4 ,'brasa'  ,'1/8 de Pollo','Octavo de pollo a la brasa para un antojo rápido.',11.00,'🍗','img/cuarto-pollo.webp','',4),
- (5 ,'brasa'  ,'Mostrito','El clásico combinado: pollo a la brasa con chaufa y papas. ¡Un monstruo de sabor!',12.00,'🍱','img/mostrito.webp','top',5),
- (6 ,'fast'   ,'Pollo Broaster','Pollo apanado y frito, extra crocante, con papas y ensalada.',10.00,'🍗','img/broaster.webp','',6),
- (7 ,'fast'   ,'Pollo a la Plancha','Filete de pollo a la plancha con arroz, papas y ensalada.',10.00,'🥩','img/pollo-plancha.webp','',7),
- (8 ,'fast'   ,'Mollejitas','Mollejitas doradas y sazonadas al estilo de la casa, con papas.',10.00,'🍢','img/mollejitas.webp','',8),
- (9 ,'fast'   ,'Alitas Picantes','Alitas bañadas en salsa picante con papas. Para los valientes.',16.00,'🌶️','img/alitas.webp','hot',9),
- (10,'fast'   ,'Hamburguesa','Hamburguesa clásica con queso, lechuga y tomate.',6.50,'🍔','img/hamburguesa.webp','',10),
- (11,'fast'   ,'Salchipapa','Papas fritas con hot dog y tus cremas favoritas.',7.50,'🍟','img/salchipapa.webp','top',11),
- (12,'fast'   ,'Aguadito','Caldito verde reconfortante, como en casa.',4.50,'🍲','img/aguadito.webp','',12),
- (13,'fast'   ,'Salchichaufa','Arroz chaufa salteado al wok con hot dog y papas.',9.00,'🍛','img/salchichaufa.webp','',13),
- (14,'fast'   ,'Pollo a la Plancha a lo Pobre','Pollo a la plancha con huevo frito, plátano, arroz y papas.',13.00,'🍳','img/plancha-pobre.webp','new',14),
- (15,'bebidas','Refresco de Maracuyá','Refresco natural de maracuyá bien heladito.',6.50,'🥤','img/maracuya.webp','',15),
- (16,'bebidas','Refresco de Cebada','Refresco tradicional de cebada con limón, bien heladito.',6.50,'🧋','img/cebada.webp','',16)
-on conflict (id) do nothing;
-
--- ---------- FUNCIONES ----------
-create or replace function public.es_admin()
+-- ---------- 2. FUNCIONES DE APOYO ----------
+create or replace function public.es_plataforma()
 returns boolean language sql stable security definer set search_path = public as $$
-  select exists (select 1 from public.admins where user_id = auth.uid());
+  select exists (select 1 from public.plataforma_admins where user_id = auth.uid());
 $$;
 
--- Registra cada cambio de estado en el historial (para la línea de tiempo del cliente)
+create or replace function public.es_miembro(p_negocio uuid)
+returns boolean language sql stable security definer set search_path = public as $$
+  select p_negocio is not null and (
+    exists (select 1 from public.miembros where negocio_id = p_negocio and user_id = auth.uid())
+    or public.es_plataforma());
+$$;
+
+create or replace function public.texto_a_uuid(t text)
+returns uuid language plpgsql immutable as $$
+begin
+  return t::uuid;
+exception when others then
+  return null;
+end $$;
+
+-- "version" cambia con cualquier cambio de la carta → los clientes refrescan su caché
+create or replace function public.negocios_antes_update()
+returns trigger language plpgsql set search_path = public as $$
+begin
+  new.version := now();
+  return new;
+end $$;
+drop trigger if exists negocios_antes_update on public.negocios;
+create trigger negocios_antes_update before update on public.negocios
+  for each row execute function public.negocios_antes_update();
+
+create or replace function public.carta_tocar()
+returns trigger language plpgsql security definer set search_path = public as $$
+begin
+  update public.negocios set version = now()
+   where id = case when tg_op = 'DELETE' then old.negocio_id else new.negocio_id end;
+  return null;
+end $$;
+drop trigger if exists categorias_tocar on public.categorias;
+create trigger categorias_tocar after insert or update or delete on public.categorias
+  for each row execute function public.carta_tocar();
+drop trigger if exists productos_tocar on public.productos;
+create trigger productos_tocar after insert or update or delete on public.productos
+  for each row execute function public.carta_tocar();
+
+-- Límites por negocio (protegen el tamaño de la base de datos)
+create or replace function public.limite_carta()
+returns trigger language plpgsql security definer set search_path = public as $$
+begin
+  if tg_table_name = 'productos'
+     and (select count(*) from public.productos where negocio_id = new.negocio_id) >= 300 then
+    raise exception 'LIMITE_PRODUCTOS';
+  elsif tg_table_name = 'categorias'
+     and (select count(*) from public.categorias where negocio_id = new.negocio_id) >= 40 then
+    raise exception 'LIMITE_CATEGORIAS';
+  end if;
+  return new;
+end $$;
+drop trigger if exists productos_limite on public.productos;
+create trigger productos_limite before insert on public.productos
+  for each row execute function public.limite_carta();
+drop trigger if exists categorias_limite on public.categorias;
+create trigger categorias_limite before insert on public.categorias
+  for each row execute function public.limite_carta();
+
 create or replace function public.pedidos_antes_update()
 returns trigger language plpgsql set search_path = public as $$
 begin
@@ -101,33 +216,73 @@ begin
   end if;
   return new;
 end $$;
-
 drop trigger if exists pedidos_antes_update on public.pedidos;
 create trigger pedidos_antes_update before update on public.pedidos
   for each row execute function public.pedidos_antes_update();
 
--- Crear pedido: valida TODO en el servidor y calcula precios reales
+-- ---------- 3. FUNCIONES PÚBLICAS (anon) ----------
+create or replace function public.negocio_operativo(n public.negocios)
+returns boolean language sql immutable as $$
+  select n.activo and (n.vence is null or n.vence >= current_date);
+$$;
+
+-- Toda la carta en UNA sola petición
+create or replace function public.carta_publica(p_slug text)
+returns jsonb language sql stable security definer set search_path = public as $$
+  select case
+    when n.id is null then null
+    when not public.negocio_operativo(n) then jsonb_build_object('suspendido', true, 'nombre', n.nombre)
+    else jsonb_build_object(
+      'version', n.version::text,
+      'negocio', jsonb_build_object(
+        'slug', n.slug, 'nombre', n.nombre, 'eslogan', n.eslogan, 'whatsapp', n.whatsapp,
+        'direccion', n.direccion, 'ciudad', n.ciudad, 'horario', n.horario, 'logo', n.logo,
+        'portada', n.portada, 'color1', n.color1, 'color2', n.color2,
+        'costo_delivery', n.costo_delivery, 'delivery_activo', n.delivery_activo,
+        'recojo_activo', n.recojo_activo, 'metodos_pago', n.metodos_pago,
+        'tienda_abierta', n.tienda_abierta, 'mensaje', n.mensaje),
+      'categorias', coalesce((
+        select jsonb_agg(jsonb_build_object('id', c.id, 'nombre', c.nombre, 'icono', c.icono)
+                         order by c.orden, c.id)
+        from public.categorias c where c.negocio_id = n.id), '[]'::jsonb),
+      'productos', coalesce((
+        select jsonb_agg(jsonb_build_object('id', p.id, 'cat', p.categoria_id, 'nombre', p.nombre,
+                         'desc', p.descripcion, 'precio', p.precio, 'icono', p.icono, 'img', p.img,
+                         'tag', p.tag, 'disponible', p.disponible) order by p.orden, p.id)
+        from public.productos p where p.negocio_id = n.id), '[]'::jsonb))
+  end
+  from (select 1) uno
+  left join public.negocios n on n.slug = lower(btrim(coalesce(p_slug, '')));
+$$;
+
+-- Pocos bytes: el navegador solo descarga la carta si cambió
+create or replace function public.carta_version(p_slug text)
+returns text language sql stable security definer set search_path = public as $$
+  select case when public.negocio_operativo(n) then n.version::text else 'suspendido' end
+  from public.negocios n where n.slug = lower(btrim(coalesce(p_slug, '')));
+$$;
+
 create or replace function public.crear_pedido(
-  p_items jsonb, p_tipo text, p_nombre text, p_telefono text,
+  p_slug text, p_items jsonb, p_tipo text, p_nombre text, p_telefono text,
   p_direccion text, p_nota text, p_pago text
 ) returns jsonb language plpgsql security definer set search_path = public as $$
 declare
-  v_aj      public.ajustes%rowtype;
+  v_neg     public.negocios%rowtype;
   v_prod    public.productos%rowtype;
   v_item    jsonb;
-  v_id      int;
+  v_id      bigint;
   v_qty     int;
-  v_ids     int[] := '{}';
+  v_ids     bigint[] := '{}';
   v_lineas  jsonb := '[]'::jsonb;
   v_sub     numeric(10,2) := 0;
   v_envio   numeric(6,2)  := 0;
   v_unid    int := 0;
   v_codigo  text;
 begin
-  select * into v_aj from public.ajustes where id = 1;
-  if not found or not v_aj.tienda_abierta then
-    raise exception 'TIENDA_CERRADA';
-  end if;
+  select * into v_neg from public.negocios where slug = lower(btrim(coalesce(p_slug, '')));
+  if not found then raise exception 'NEGOCIO_NO_EXISTE'; end if;
+  if not public.negocio_operativo(v_neg) then raise exception 'NEGOCIO_SUSPENDIDO'; end if;
+  if not v_neg.tienda_abierta then raise exception 'TIENDA_CERRADA'; end if;
 
   p_tipo      := lower(btrim(coalesce(p_tipo, '')));
   p_nombre    := btrim(regexp_replace(coalesce(p_nombre, ''), '\s+', ' ', 'g'));
@@ -137,57 +292,64 @@ begin
   p_pago      := btrim(coalesce(p_pago, ''));
   if p_telefono ~ '^51[0-9]{9}$' then p_telefono := substr(p_telefono, 3); end if;
 
-  if p_tipo not in ('delivery','recojo')            then raise exception 'TIPO_INVALIDO'; end if;
-  if char_length(p_nombre) not between 2 and 60     then raise exception 'NOMBRE_INVALIDO'; end if;
-  if p_telefono !~ '^9[0-9]{8}$'                    then raise exception 'TELEFONO_INVALIDO'; end if;
+  if p_tipo not in ('delivery','recojo')
+     or (p_tipo = 'delivery' and not v_neg.delivery_activo)
+     or (p_tipo = 'recojo' and not v_neg.recojo_activo)      then raise exception 'TIPO_INVALIDO'; end if;
+  if char_length(p_nombre) not between 2 and 60               then raise exception 'NOMBRE_INVALIDO'; end if;
+  if p_telefono !~ '^9[0-9]{8}$'                              then raise exception 'TELEFONO_INVALIDO'; end if;
   if p_tipo = 'delivery' and char_length(p_direccion) not between 5 and 200 then raise exception 'DIRECCION_INVALIDA'; end if;
   if p_tipo = 'recojo' then p_direccion := ''; end if;
-  if char_length(p_nota) > 300                      then raise exception 'NOTA_LARGA'; end if;
-  if p_pago not in ('Efectivo','Yape','Plin')       then raise exception 'PAGO_INVALIDO'; end if;
+  if char_length(p_nota) > 300                                then raise exception 'NOTA_LARGA'; end if;
+  if not (p_pago = any(v_neg.metodos_pago))                   then raise exception 'PAGO_INVALIDO'; end if;
   if p_items is null or jsonb_typeof(p_items) <> 'array'
-     or jsonb_array_length(p_items) not between 1 and 30 then raise exception 'ITEMS_INVALIDOS'; end if;
+     or jsonb_array_length(p_items) not between 1 and 30      then raise exception 'ITEMS_INVALIDOS'; end if;
 
-  -- Anti-spam básico: máx. 3 pedidos por teléfono cada 10 minutos
+  -- Anti-spam: máx. 3 pedidos por celular cada 10 min en el mismo negocio
   if (select count(*) from public.pedidos
-       where telefono = p_telefono and creado > now() - interval '10 minutes') >= 3 then
+       where negocio_id = v_neg.id and telefono = p_telefono
+         and creado > now() - interval '10 minutes') >= 3 then
     raise exception 'DEMASIADOS_PEDIDOS';
   end if;
 
   for v_item in select value from jsonb_array_elements(p_items) loop
     if jsonb_typeof(v_item) <> 'object'
-       or coalesce(v_item->>'id', '')  !~ '^[0-9]{1,6}$'
+       or coalesce(v_item->>'id', '')  !~ '^[0-9]{1,12}$'
        or coalesce(v_item->>'qty', '') !~ '^[0-9]{1,2}$' then
       raise exception 'ITEMS_INVALIDOS';
     end if;
-    v_id  := (v_item->>'id')::int;
+    v_id  := (v_item->>'id')::bigint;
     v_qty := (v_item->>'qty')::int;
     if v_qty not between 1 and 50 or v_id = any(v_ids) then raise exception 'ITEMS_INVALIDOS'; end if;
     v_ids := v_ids || v_id;
 
-    select * into v_prod from public.productos where id = v_id;
+    select * into v_prod from public.productos where id = v_id and negocio_id = v_neg.id;
     if not found then raise exception 'PRODUCTO_NO_EXISTE'; end if;
     if not v_prod.disponible then raise exception 'AGOTADO:%', v_prod.nombre; end if;
 
     v_lineas := v_lineas || jsonb_build_array(jsonb_build_object(
-      'id', v_id, 'nombre', v_prod.nombre, 'emoji', v_prod.emoji, 'precio', v_prod.precio, 'qty', v_qty));
+      'id', v_id, 'nombre', v_prod.nombre, 'precio', v_prod.precio, 'qty', v_qty));
     v_sub  := v_sub + v_prod.precio * v_qty;
     v_unid := v_unid + v_qty;
   end loop;
   if v_unid > 100 then raise exception 'ITEMS_INVALIDOS'; end if;
 
-  if p_tipo = 'delivery' then v_envio := v_aj.costo_delivery; end if;
+  if p_tipo = 'delivery' then v_envio := v_neg.costo_delivery; end if;
 
-  -- Código aleatorio criptográfico (40 bits) para el seguimiento
   loop
     v_codigo := upper(substr(replace(gen_random_uuid()::text, '-', ''), 1, 10));
     exit when not exists (select 1 from public.pedidos where codigo = v_codigo);
   end loop;
 
-  insert into public.pedidos (codigo, tipo, nombre, telefono, direccion, nota, pago, items,
+  insert into public.pedidos (negocio_id, codigo, tipo, nombre, telefono, direccion, nota, pago, items,
                               subtotal, costo_delivery, total, historial)
-  values (v_codigo, p_tipo, p_nombre, p_telefono, p_direccion, p_nota, p_pago, v_lineas,
+  values (v_neg.id, v_codigo, p_tipo, p_nombre, p_telefono, p_direccion, p_nota, p_pago, v_lineas,
           v_sub, v_envio, v_sub + v_envio,
           jsonb_build_array(jsonb_build_object('estado', 'recibido', 'at', now())));
+
+  -- Limpieza ocasional de pedidos antiguos (ahorra espacio en la base de datos)
+  if random() < 0.05 then
+    delete from public.pedidos where negocio_id = v_neg.id and creado < now() - interval '120 days';
+  end if;
 
   return jsonb_build_object('codigo', v_codigo, 'items', v_lineas, 'subtotal', v_sub,
                             'costo_delivery', v_envio, 'total', v_sub + v_envio,
@@ -195,73 +357,267 @@ begin
                             'direccion', p_direccion, 'nota', p_nota, 'pago', p_pago);
 end $$;
 
--- Seguimiento público: solo datos NO sensibles de UN pedido (sin dirección ni teléfono del cliente)
-create or replace function public.ver_pedido(p_codigo text)
+-- Seguimiento público. Con p_desde: si no hubo cambios devuelve {"sin_cambios":true} (pocos bytes)
+create or replace function public.ver_pedido(p_codigo text, p_desde timestamptz default null)
 returns jsonb language sql stable security definer set search_path = public as $$
-  select jsonb_build_object(
-    'codigo', codigo, 'creado', creado, 'actualizado', actualizado, 'tipo', tipo,
-    'nombre', split_part(nombre, ' ', 1), 'items', items, 'subtotal', subtotal,
-    'costo_delivery', costo_delivery, 'total', total, 'pago', pago, 'estado', estado,
-    'repartidor_nombre', repartidor_nombre, 'repartidor_telefono', repartidor_telefono,
-    'historial', historial)
-  from public.pedidos
+  select case
+    when p_desde is not null and pe.actualizado <= p_desde then jsonb_build_object('sin_cambios', true)
+    else jsonb_build_object(
+      'codigo', pe.codigo, 'creado', pe.creado, 'actualizado', pe.actualizado, 'tipo', pe.tipo,
+      'nombre', split_part(pe.nombre, ' ', 1), 'items', pe.items, 'subtotal', pe.subtotal,
+      'costo_delivery', pe.costo_delivery, 'total', pe.total, 'pago', pe.pago, 'estado', pe.estado,
+      'repartidor_nombre', pe.repartidor_nombre, 'repartidor_telefono', pe.repartidor_telefono,
+      'historial', pe.historial,
+      'negocio', jsonb_build_object('nombre', n.nombre, 'slug', n.slug, 'whatsapp', n.whatsapp,
+                                    'logo', n.logo, 'color1', n.color1, 'color2', n.color2))
+  end
+  from public.pedidos pe join public.negocios n on n.id = pe.negocio_id
   where coalesce(p_codigo, '') ~* '^\s*[0-9a-f]{10}\s*$'
-    and codigo = upper(btrim(p_codigo));
+    and pe.codigo = upper(btrim(p_codigo));
 $$;
 
--- ---------- PERMISOS (mínimo privilegio) ----------
-revoke all on public.productos, public.ajustes, public.pedidos, public.admins from anon, authenticated;
+-- ---------- 4. FUNCIONES DEL PANEL ----------
+create or replace function public.mis_negocios()
+returns jsonb language sql stable security definer set search_path = public as $$
+  select coalesce(jsonb_agg(jsonb_build_object('id', n.id, 'slug', n.slug, 'nombre', n.nombre,
+         'activo', n.activo, 'vence', n.vence) order by n.nombre), '[]'::jsonb)
+  from public.negocios n
+  where auth.uid() is not null
+    and (public.es_plataforma()
+         or exists (select 1 from public.miembros m where m.negocio_id = n.id and m.user_id = auth.uid()));
+$$;
 
-grant select on public.productos, public.ajustes to anon, authenticated;
-grant update (precio, disponible, tag) on public.productos to authenticated;
-grant update (tienda_abierta, costo_delivery, mensaje) on public.ajustes to authenticated;
+-- Solo plataforma: listado con dueños y actividad
+create or replace function public.plataforma_negocios()
+returns jsonb language plpgsql stable security definer set search_path = public as $$
+begin
+  if not public.es_plataforma() then raise exception 'PERMISO'; end if;
+  return coalesce((
+    select jsonb_agg(jsonb_build_object(
+      'id', n.id, 'slug', n.slug, 'nombre', n.nombre, 'activo', n.activo, 'vence', n.vence,
+      'creado', n.creado,
+      'miembros', coalesce((select jsonb_agg(jsonb_build_object('email', u.email, 'rol', m.rol))
+                   from public.miembros m join auth.users u on u.id = m.user_id
+                   where m.negocio_id = n.id), '[]'::jsonb),
+      'pedidos_30d', (select count(*) from public.pedidos p
+                      where p.negocio_id = n.id and p.creado > now() - interval '30 days'),
+      'productos', (select count(*) from public.productos p where p.negocio_id = n.id)
+    ) order by n.creado desc)
+    from public.negocios n), '[]'::jsonb);
+end $$;
+
+create or replace function public.crear_negocio(p_slug text, p_nombre text, p_email text)
+returns uuid language plpgsql security definer set search_path = public as $$
+declare v_user uuid; v_id uuid;
+begin
+  if not public.es_plataforma() then raise exception 'PERMISO'; end if;
+  p_slug := lower(btrim(coalesce(p_slug, '')));
+  if p_slug !~ '^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$'
+     or p_slug in ('admin','api','plataforma','seguimiento','img','js','css','www') then
+    raise exception 'SLUG_INVALIDO';
+  end if;
+  if exists (select 1 from public.negocios where slug = p_slug) then raise exception 'SLUG_EN_USO'; end if;
+  select id into v_user from auth.users where lower(email) = lower(btrim(coalesce(p_email, '')));
+  if v_user is null then raise exception 'USUARIO_NO_EXISTE'; end if;
+  insert into public.negocios (slug, nombre) values (p_slug, btrim(p_nombre)) returning id into v_id;
+  insert into public.miembros (negocio_id, user_id, rol) values (v_id, v_user, 'owner');
+  insert into public.categorias (negocio_id, nombre, icono, orden) values (v_id, 'Platos', 'plato', 1);
+  return v_id;
+end $$;
+
+create or replace function public.estado_negocio(p_id uuid, p_activo boolean, p_vence date)
+returns void language plpgsql security definer set search_path = public as $$
+begin
+  if not public.es_plataforma() then raise exception 'PERMISO'; end if;
+  update public.negocios set activo = coalesce(p_activo, activo), vence = p_vence where id = p_id;
+  if not found then raise exception 'NEGOCIO_NO_EXISTE'; end if;
+end $$;
+
+create or replace function public.asignar_miembro(p_negocio uuid, p_email text, p_rol text)
+returns void language plpgsql security definer set search_path = public as $$
+declare v_user uuid;
+begin
+  if not public.es_plataforma() then raise exception 'PERMISO'; end if;
+  if p_rol not in ('owner','staff') then raise exception 'ROL_INVALIDO'; end if;
+  select id into v_user from auth.users where lower(email) = lower(btrim(coalesce(p_email, '')));
+  if v_user is null then raise exception 'USUARIO_NO_EXISTE'; end if;
+  insert into public.miembros (negocio_id, user_id, rol) values (p_negocio, v_user, p_rol)
+  on conflict (negocio_id, user_id) do update set rol = excluded.rol;
+end $$;
+
+-- ---------- 5. PERMISOS (mínimo privilegio) ----------
+revoke all on public.negocios, public.categorias, public.productos, public.pedidos,
+              public.miembros, public.plataforma_admins from anon, authenticated;
+
+grant select on public.negocios to authenticated;
+grant update (nombre, eslogan, whatsapp, direccion, ciudad, horario, logo, portada, color1, color2,
+              costo_delivery, delivery_activo, recojo_activo, metodos_pago, tienda_abierta, mensaje)
+  on public.negocios to authenticated;
+grant select, delete on public.categorias to authenticated;
+grant insert (negocio_id, nombre, icono, orden) on public.categorias to authenticated;
+grant update (nombre, icono, orden) on public.categorias to authenticated;
+grant select, delete on public.productos to authenticated;
+grant insert (negocio_id, categoria_id, nombre, descripcion, precio, icono, img, tag, disponible, orden)
+  on public.productos to authenticated;
+grant update (categoria_id, nombre, descripcion, precio, icono, img, tag, disponible, orden)
+  on public.productos to authenticated;
 grant select on public.pedidos to authenticated;
 grant update (estado, repartidor_nombre, repartidor_telefono) on public.pedidos to authenticated;
-grant select on public.admins to authenticated;
+grant select on public.miembros, public.plataforma_admins to authenticated;
 
-revoke execute on function public.es_admin() from public, anon, authenticated;
-revoke execute on function public.crear_pedido(jsonb, text, text, text, text, text, text) from public, anon, authenticated;
-revoke execute on function public.ver_pedido(text) from public, anon, authenticated;
-revoke execute on function public.pedidos_antes_update() from public, anon, authenticated;
-grant execute on function public.es_admin() to anon, authenticated;
-grant execute on function public.crear_pedido(jsonb, text, text, text, text, text, text) to anon, authenticated;
-grant execute on function public.ver_pedido(text) to anon, authenticated;
+do $$
+declare f text;
+begin
+  foreach f in array array[
+    'es_plataforma()', 'es_miembro(uuid)', 'texto_a_uuid(text)', 'negocio_operativo(public.negocios)',
+    'carta_publica(text)', 'carta_version(text)',
+    'crear_pedido(text, jsonb, text, text, text, text, text, text)', 'ver_pedido(text, timestamptz)',
+    'mis_negocios()', 'plataforma_negocios()', 'crear_negocio(text, text, text)',
+    'estado_negocio(uuid, boolean, date)', 'asignar_miembro(uuid, text, text)',
+    'negocios_antes_update()', 'carta_tocar()', 'limite_carta()', 'pedidos_antes_update()']
+  loop
+    execute format('revoke execute on function public.%s from public, anon, authenticated', f);
+  end loop;
+end $$;
+grant execute on function public.carta_publica(text), public.carta_version(text),
+  public.crear_pedido(text, jsonb, text, text, text, text, text, text),
+  public.ver_pedido(text, timestamptz) to anon, authenticated;
+grant execute on function public.es_plataforma(), public.es_miembro(uuid), public.texto_a_uuid(text),
+  public.mis_negocios(), public.plataforma_negocios(), public.crear_negocio(text, text, text),
+  public.estado_negocio(uuid, boolean, date), public.asignar_miembro(uuid, text, text)
+  to authenticated;
 
--- ---------- RLS ----------
-alter table public.productos enable row level security;
-alter table public.ajustes   enable row level security;
-alter table public.pedidos   enable row level security;
-alter table public.admins    enable row level security;
+-- ---------- 6. RLS ----------
+alter table public.negocios          enable row level security;
+alter table public.categorias        enable row level security;
+alter table public.productos         enable row level security;
+alter table public.pedidos           enable row level security;
+alter table public.miembros          enable row level security;
+alter table public.plataforma_admins enable row level security;
 
-drop policy if exists productos_leer   on public.productos;
-drop policy if exists productos_editar on public.productos;
-create policy productos_leer   on public.productos for select to anon, authenticated using (true);
-create policy productos_editar on public.productos for update to authenticated
-  using (public.es_admin()) with check (public.es_admin());
+drop policy if exists negocios_leer on public.negocios;
+drop policy if exists negocios_editar on public.negocios;
+create policy negocios_leer   on public.negocios for select to authenticated using (public.es_miembro(id));
+create policy negocios_editar on public.negocios for update to authenticated
+  using (public.es_miembro(id)) with check (public.es_miembro(id));
 
-drop policy if exists ajustes_leer   on public.ajustes;
-drop policy if exists ajustes_editar on public.ajustes;
-create policy ajustes_leer   on public.ajustes for select to anon, authenticated using (true);
-create policy ajustes_editar on public.ajustes for update to authenticated
-  using (public.es_admin()) with check (public.es_admin());
+drop policy if exists categorias_todo on public.categorias;
+create policy categorias_todo on public.categorias for all to authenticated
+  using (public.es_miembro(negocio_id)) with check (public.es_miembro(negocio_id));
 
-drop policy if exists pedidos_admin_leer   on public.pedidos;
-drop policy if exists pedidos_admin_editar on public.pedidos;
-create policy pedidos_admin_leer   on public.pedidos for select to authenticated using (public.es_admin());
-create policy pedidos_admin_editar on public.pedidos for update to authenticated
-  using (public.es_admin()) with check (public.es_admin());
+drop policy if exists productos_todo on public.productos;
+create policy productos_todo on public.productos for all to authenticated
+  using (public.es_miembro(negocio_id)) with check (public.es_miembro(negocio_id));
 
-drop policy if exists admins_propio on public.admins;
-create policy admins_propio on public.admins for select to authenticated using (user_id = auth.uid());
+drop policy if exists pedidos_leer on public.pedidos;
+drop policy if exists pedidos_editar on public.pedidos;
+create policy pedidos_leer   on public.pedidos for select to authenticated using (public.es_miembro(negocio_id));
+create policy pedidos_editar on public.pedidos for update to authenticated
+  using (public.es_miembro(negocio_id)) with check (public.es_miembro(negocio_id));
+
+drop policy if exists miembros_leer on public.miembros;
+create policy miembros_leer on public.miembros for select to authenticated
+  using (user_id = auth.uid() or public.es_plataforma());
+
+drop policy if exists plataforma_leer on public.plataforma_admins;
+create policy plataforma_leer on public.plataforma_admins for select to authenticated using (user_id = auth.uid());
+
+-- ---------- 7. FOTOS (Supabase Storage) ----------
+do $$
+begin
+  if to_regclass('storage.buckets') is null then return; end if;
+  insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+  values ('media', 'media', true, 307200, array['image/webp','image/jpeg','image/png'])
+  on conflict (id) do update set public = true, file_size_limit = 307200,
+                                 allowed_mime_types = excluded.allowed_mime_types;
+
+  drop policy if exists media_leer    on storage.objects;
+  drop policy if exists media_subir   on storage.objects;
+  drop policy if exists media_editar  on storage.objects;
+  drop policy if exists media_borrar  on storage.objects;
+  -- Cada negocio solo puede tocar archivos dentro de su carpeta "<negocio_id>/..."
+  create policy media_leer on storage.objects for select to authenticated
+    using (bucket_id = 'media' and public.es_miembro(public.texto_a_uuid((storage.foldername(name))[1])));
+  create policy media_subir on storage.objects for insert to authenticated
+    with check (bucket_id = 'media' and public.es_miembro(public.texto_a_uuid((storage.foldername(name))[1])));
+  create policy media_editar on storage.objects for update to authenticated
+    using (bucket_id = 'media' and public.es_miembro(public.texto_a_uuid((storage.foldername(name))[1])));
+  create policy media_borrar on storage.objects for delete to authenticated
+    using (bucket_id = 'media' and public.es_miembro(public.texto_a_uuid((storage.foldername(name))[1])));
+end $$;
+
+-- ---------- 8. NEGOCIO INICIAL "antojitos" (migra v1 si existe) ----------
+do $$
+declare v_neg uuid; v_brasa bigint; v_fast bigint; v_beb bigint;
+begin
+  if exists (select 1 from public.negocios where slug = 'antojitos') then return; end if;
+
+  insert into public.negocios (slug, nombre, eslogan, whatsapp, direccion, ciudad, horario, logo, portada,
+                               costo_delivery, color1, color2)
+  values ('antojitos', 'Antojitos al Paso', 'Pollo a la brasa & Fast Food', '982936262', 'Jr. Zepita #349',
+          'Catacaos, Piura', 'Todos los días · consulta horario por WhatsApp', 'img/logo.webp',
+          'img/pollo-entero.webp', 3.00, '#ffd400', '#e3161b')
+  returning id into v_neg;
+
+  insert into public.categorias (negocio_id, nombre, icono, orden) values (v_neg, 'Pollo a la Brasa', 'pollo-entero', 1) returning id into v_brasa;
+  insert into public.categorias (negocio_id, nombre, icono, orden) values (v_neg, 'Fast Food', 'hamburguesa', 2) returning id into v_fast;
+  insert into public.categorias (negocio_id, nombre, icono, orden) values (v_neg, 'Bebidas', 'refresco', 3) returning id into v_beb;
+
+  if to_regclass('public.v1_productos') is not null then
+    update public.negocios n set costo_delivery = a.costo_delivery, tienda_abierta = a.tienda_abierta, mensaje = a.mensaje
+      from public.v1_ajustes a where n.id = v_neg and a.id = 1;
+
+    insert into public.productos (negocio_id, categoria_id, nombre, descripcion, precio, icono, img, tag, disponible, orden)
+    select v_neg,
+           case v.cat when 'brasa' then v_brasa when 'fast' then v_fast else v_beb end,
+           v.nombre, v.descripcion, v.precio,
+           case v.id when 1 then 'pollo-entero' when 2 then 'pollo-entero' when 3 then 'presa' when 4 then 'presa'
+                     when 5 then 'combo' when 6 then 'broaster' when 7 then 'filete' when 8 then 'brocheta'
+                     when 9 then 'alitas' when 10 then 'hamburguesa' when 11 then 'salchipapa' when 12 then 'sopa'
+                     when 13 then 'arroz' when 14 then 'huevo' when 15 then 'refresco' when 16 then 'jarra'
+                     else 'plato' end,
+           v.img, v.tag, v.disponible, v.orden
+      from public.v1_productos v order by v.orden, v.id;
+
+    insert into public.pedidos (negocio_id, codigo, creado, actualizado, tipo, nombre, telefono, direccion, nota, pago,
+                                items, subtotal, costo_delivery, total, estado, repartidor_nombre, repartidor_telefono, historial)
+    select v_neg, codigo, creado, actualizado, tipo, nombre, telefono, direccion, nota, pago,
+           items, subtotal, costo_delivery, total, estado, repartidor_nombre, repartidor_telefono, historial
+      from public.v1_pedidos
+    on conflict (codigo) do nothing;
+
+    insert into public.miembros (negocio_id, user_id, rol) select v_neg, user_id, 'owner' from public.v1_admins
+    on conflict do nothing;
+    insert into public.plataforma_admins (user_id) select user_id from public.v1_admins
+    on conflict do nothing;
+  else
+    insert into public.productos (negocio_id, categoria_id, nombre, descripcion, precio, icono, img, tag, orden) values
+     (v_neg, v_brasa, 'Pollo Entero', 'Pollo entero a la brasa, dorado al carbón, con papas y ensalada. Ideal para compartir.', 57.00, 'pollo-entero', 'img/pollo-entero.webp', 'top', 1),
+     (v_neg, v_brasa, '1/2 Pollo', 'Medio pollo a la brasa jugoso por dentro y crocante por fuera.', 30.00, 'pollo-entero', 'img/pollo-entero.webp', '', 2),
+     (v_neg, v_brasa, '1/4 de Pollo', 'Cuarto de pollo a la brasa con papas y ensalada. La porción perfecta para uno.', 16.00, 'presa', 'img/cuarto-pollo.webp', 'top', 3),
+     (v_neg, v_brasa, '1/8 de Pollo', 'Octavo de pollo a la brasa para un antojo rápido.', 11.00, 'presa', 'img/cuarto-pollo.webp', '', 4),
+     (v_neg, v_brasa, 'Mostrito', 'El clásico combinado: pollo a la brasa con chaufa y papas. ¡Un monstruo de sabor!', 12.00, 'combo', 'img/mostrito.webp', 'top', 5),
+     (v_neg, v_fast, 'Pollo Broaster', 'Pollo apanado y frito, extra crocante, con papas y ensalada.', 10.00, 'broaster', 'img/broaster.webp', '', 6),
+     (v_neg, v_fast, 'Pollo a la Plancha', 'Filete de pollo a la plancha con arroz, papas y ensalada.', 10.00, 'filete', 'img/pollo-plancha.webp', '', 7),
+     (v_neg, v_fast, 'Mollejitas', 'Mollejitas doradas y sazonadas al estilo de la casa, con papas.', 10.00, 'brocheta', 'img/mollejitas.webp', '', 8),
+     (v_neg, v_fast, 'Alitas Picantes', 'Alitas bañadas en salsa picante con papas. Para los valientes.', 16.00, 'alitas', 'img/alitas.webp', 'hot', 9),
+     (v_neg, v_fast, 'Hamburguesa', 'Hamburguesa clásica con queso, lechuga y tomate.', 6.50, 'hamburguesa', 'img/hamburguesa.webp', '', 10),
+     (v_neg, v_fast, 'Salchipapa', 'Papas fritas con hot dog y tus cremas favoritas.', 7.50, 'salchipapa', 'img/salchipapa.webp', 'top', 11),
+     (v_neg, v_fast, 'Aguadito', 'Caldito verde reconfortante, como en casa.', 4.50, 'sopa', 'img/aguadito.webp', '', 12),
+     (v_neg, v_fast, 'Salchichaufa', 'Arroz chaufa salteado al wok con hot dog y papas.', 9.00, 'arroz', 'img/salchichaufa.webp', '', 13),
+     (v_neg, v_fast, 'Pollo a la Plancha a lo Pobre', 'Pollo a la plancha con huevo frito, plátano, arroz y papas.', 13.00, 'huevo', 'img/plancha-pobre.webp', 'new', 14),
+     (v_neg, v_beb, 'Refresco de Maracuyá', 'Refresco natural de maracuyá bien heladito.', 6.50, 'refresco', 'img/maracuya.webp', '', 15),
+     (v_neg, v_beb, 'Refresco de Cebada', 'Refresco tradicional de cebada con limón, bien heladito.', 6.50, 'jarra', 'img/cebada.webp', '', 16);
+  end if;
+end $$;
 
 -- =====================================================================
---  CREAR EL ADMINISTRADOR (una sola vez):
---   1) Authentication → Users → "Add user" → email + contraseña fuerte
---      (marca "Auto confirm user").
---   2) Ejecuta (cambiando el correo):
---        insert into public.admins (user_id)
---        select id from auth.users where email = 'admin@tunegocio.com'
---        on conflict do nothing;
---   3) Authentication → Sign In / Providers → desactiva
---      "Allow new users to sign up".
+--  ADMINISTRADOR DE LA PLATAFORMA (tú). Si migraste desde v1, tu usuario
+--  admin ya quedó como dueño de la plataforma. Si no:
+--    insert into public.plataforma_admins (user_id)
+--    select id from auth.users where email = 'tu@correo.com' on conflict do nothing;
+--
+--  NUEVO NEGOCIO: crea su usuario en Authentication → Users (Auto confirm)
+--  y luego usa plataforma.html (o: select crear_negocio('slug','Nombre','correo');)
+--  Desactiva "Allow new users to sign up" en Authentication.
 -- =====================================================================

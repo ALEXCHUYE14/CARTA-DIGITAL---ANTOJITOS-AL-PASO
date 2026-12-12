@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Plataforma · Negocios</title>
+  <meta name="robots" content="noindex, nofollow" />
+  <meta name="referrer" content="no-referrer" />
+  <meta name="theme-color" content="#0d0a08" />
+  <link rel="icon" type="image/png" href="img/favicon.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Poppins:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="css/styles.css" />
+</head>
+<body class="page-admin">
+
+  <main class="login" id="loginView" hidden>
+    <form class="login-card" id="loginForm" novalidate>
+      <span class="login-icon"><svg class="ic" aria-hidden="true"><use href="#i-building"></use></svg></span>
+      <h1>Panel de <span>plataforma</span></h1>
+      <p class="muted small" id="loginPlat"></p>
+      <input class="field" id="loginEmail" type="email" placeholder="Correo" autocomplete="username" maxlength="120" />
+      <input class="field" id="loginPass" type="password" placeholder="Contraseña" autocomplete="current-password" maxlength="128" />
+      <button class="btn btn-primary" id="loginBtn" type="submit">Ingresar</button>
+      <p class="muted small" id="loginMsg" role="alert"></p>
+    </form>
+  </main>
+
+  <div id="appView" hidden>
+    <header class="admin-top">
+      <div class="admin-brand"><b id="platNombre"></b></div>
+      <div class="admin-user">
+        <a class="btn btn-ghost btn-sm" href="admin.html"><svg class="ic" aria-hidden="true"><use href="#i-store"></use></svg> Panel de negocio</a>
+        <button class="btn btn-ghost btn-sm" id="logoutBtn" type="button" aria-label="Salir"><svg class="ic" aria-hidden="true"><use href="#i-logout"></use></svg></button>
+      </div>
+    </header>
+
+    <section class="admin-view">
+      <div class="kpis">
+        <div class="kpi"><svg class="ic" aria-hidden="true"><use href="#i-building"></use></svg><span>Negocios</span><b id="kTotal">0</b></div>
+        <div class="kpi"><svg class="ic" aria-hidden="true"><use href="#i-power"></use></svg><span>Activos</span><b id="kActivos">0</b></div>
+        <div class="kpi"><svg class="ic" aria-hidden="true"><use href="#i-calendar"></use></svg><span>Vencen en 7 días</span><b id="kVencen">0</b></div>
+        <div class="kpi"><svg class="ic" aria-hidden="true"><use href="#i-receipt"></use></svg><span>Pedidos 30 días</span><b id="kPedidos">0</b></div>
+      </div>
+
+      <form class="set-card" id="nuevoForm" novalidate>
+        <h2 class="admin-h2"><svg class="ic" aria-hidden="true"><use href="#i-plus"></use></svg> Nuevo negocio</h2>
+        <p class="muted small">Primero crea el usuario del dueño en Supabase → Authentication → Users (Add user), luego regístralo aquí con su correo.</p>
+        <div class="set-grid">
+          <label><span class="lbl">Nombre del negocio</span><input class="field" id="nNombre" maxlength="60" required placeholder="Pollería El Buen Sabor"></label>
+          <label><span class="lbl">Dirección web (slug)</span><input class="field" id="nSlug" maxlength="40" required placeholder="el-buen-sabor" autocapitalize="off" spellcheck="false"></label>
+          <label><span class="lbl">Correo del dueño</span><input class="field" id="nEmail" type="email" maxlength="120" required placeholder="dueno@correo.com"></label>
+        </div>
+        <p class="muted small" id="nPreview"></p>
+        <button class="btn btn-primary" id="nCrear" type="submit"><svg class="ic" aria-hidden="true"><use href="#i-plus"></use></svg> Crear negocio</button>
+      </form>
+
+      <div class="admin-bar">
+        <input class="field field-sm" id="buscar" type="search" placeholder="Buscar negocio…" aria-label="Buscar negocio" maxlength="60">
+        <span class="muted small" id="syncInfo"></span>
+      </div>
+      <div class="biz-list" id="lista"></div>
+      <p class="muted" id="vacio" hidden>No hay negocios todavía.</p>
+    </section>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script src="js/config.js"></script>
+  <script src="js/icons.js"></script>
+  <script src="js/common.js"></script>
+  <script src="js/store.js"></script>
+  <script src="js/plataforma.js"></script>
+</body>
+</html>

@@ -3,165 +3,145 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <title>Antojitos al Paso · Carta Digital | Catacaos</title>
-  <meta name="description" content="Pollo a la brasa y fast food en Catacaos. Mira la carta, pide delivery o recojo y sigue tu pedido en vivo. WhatsApp 982 936 262 · Jr. Zepita #349." />
+  <title>Carta Digital</title>
+  <meta name="description" content="Mira la carta, pide delivery o recojo y sigue tu pedido en vivo." />
   <meta name="theme-color" content="#0d0a08" />
   <meta name="referrer" content="strict-origin-when-cross-origin" />
   <meta property="og:type" content="website" />
-  <meta property="og:title" content="Antojitos al Paso · Carta Digital" />
-  <meta property="og:description" content="Pollo a la brasa y fast food en Catacaos. ¡Pide delivery y sigue tu pedido en vivo!" />
-  <meta property="og:image" content="img/pollo-entero.webp" />
+  <meta property="og:title" content="Carta Digital" />
+  <meta property="og:description" content="Mira la carta y pide delivery con seguimiento en vivo." />
   <link rel="icon" type="image/png" href="img/favicon.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Pacifico&family=Poppins:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="css/styles.css" />
 </head>
-<body>
+<body class="is-loading">
 
   <canvas id="embers" aria-hidden="true"></canvas>
-
-  <!-- Aviso de estado de la tienda / mensaje del admin -->
   <div class="store-banner" id="storeBanner" hidden role="status"></div>
 
-  <!-- NAV -->
-  <header class="nav" id="nav">
-    <a href="#inicio" class="brand" aria-label="Antojitos al Paso - inicio">
-      <img src="img/logo.webp" alt="Antojitos al Paso" class="brand-logo" width="499" height="284" />
+  <!-- Estados especiales -->
+  <main class="state-screen" id="stateScreen" hidden>
+    <div class="state-card">
+      <span class="state-icon" id="stateIcon"></span>
+      <h1 id="stateTitle"></h1>
+      <p class="muted" id="stateText"></p>
+      <button class="btn btn-primary" id="stateRetry" type="button" hidden>Reintentar</button>
+    </div>
+  </main>
+
+  <div id="site">
+    <header class="nav" id="nav">
+      <a href="#inicio" class="brand" id="brand" aria-label="Inicio"></a>
+      <nav class="nav-links" aria-label="Secciones">
+        <a href="#carta">Carta</a>
+        <a href="#ubicacion">Ubicación</a>
+        <a href="seguimiento.html" id="navTrack">Seguir mi pedido</a>
+      </nav>
+      <button class="cart-btn" id="cartBtn" type="button" aria-label="Ver mi pedido">
+        <svg class="ic" aria-hidden="true"><use href="#i-cart"></use></svg>
+        <span class="cart-count" id="cartCount">0</span>
+      </button>
+    </header>
+
+    <section class="hero" id="inicio">
+      <div class="hero-glow"></div>
+      <div class="hero-content">
+        <p class="hero-kicker reveal" id="heroKicker"></p>
+        <h1 class="hero-title reveal" id="heroTitle"></h1>
+        <p class="hero-sub reveal">Arma tu pedido, recíbelo en casa y <b>síguelo en vivo</b> hasta tu puerta.</p>
+        <div class="hero-cta reveal">
+          <a href="#carta" class="btn btn-primary">Ver la carta</a>
+          <a href="#" class="btn btn-ghost js-wsp-direct" id="heroWsp"></a>
+        </div>
+        <div class="hero-stats reveal" id="heroStats"></div>
+      </div>
+      <div class="hero-visual reveal">
+        <div class="plate" id="plate">
+          <div class="plate-ring"></div>
+          <div class="price-chip" id="priceChip" hidden></div>
+        </div>
+      </div>
+    </section>
+
+    <div class="marquee" aria-hidden="true"><div class="marquee-track" id="marquee"></div></div>
+
+    <section class="menu" id="carta">
+      <div class="section-head reveal">
+        <p class="kicker">Nuestra carta</p>
+        <h2>Elige tu <span>antojo</span></h2>
+      </div>
+      <div class="toolbar">
+        <div class="tabs" id="tabs" role="tablist" aria-label="Categorías"></div>
+        <label class="search">
+          <svg class="ic" aria-hidden="true"><use href="#i-search"></use></svg>
+          <input type="search" id="search" placeholder="Buscar un plato..." autocomplete="off" maxlength="40" aria-label="Buscar plato" />
+        </label>
+      </div>
+      <div class="grid" id="grid" aria-live="polite"></div>
+      <p class="empty" id="empty" hidden>No encontramos ese plato. Prueba con otra palabra.</p>
+    </section>
+
+    <section class="location" id="ubicacion">
+      <div class="loc-card reveal">
+        <div>
+          <p class="kicker">Visítanos</p>
+          <h2 id="locDir"></h2>
+          <p class="muted" id="locCiudad"></p>
+          <p class="muted small icon-line" id="horario"></p>
+        </div>
+        <div class="loc-actions">
+          <a class="btn btn-primary" id="mapsBtn" target="_blank" rel="noopener noreferrer"></a>
+          <a class="btn btn-ghost js-wsp-direct" href="#" id="locWsp"></a>
+        </div>
+      </div>
+    </section>
+
+    <footer class="footer">
+      <img src="" alt="" class="footer-logo" id="footLogo" hidden loading="lazy" />
+      <p><b id="footName"></b> <span id="footPhone"></span></p>
+      <p class="credit">Carta digital por <b id="footCredit"></b></p>
+    </footer>
+
+    <a href="#" class="fab-wsp js-wsp-direct" id="fabWsp" aria-label="Escribir por WhatsApp">
+      <svg class="ic" aria-hidden="true"><use href="#i-whatsapp"></use></svg>
     </a>
-    <nav class="nav-links" aria-label="Secciones">
-      <a href="#carta">Carta</a>
-      <a href="#ubicacion">Ubicación</a>
-      <a href="seguimiento.html" id="navTrack">Seguir mi pedido</a>
-    </nav>
-    <button class="cart-btn" id="cartBtn" type="button" aria-label="Ver mi pedido">
-      🛒 <span class="cart-count" id="cartCount">0</span>
-    </button>
-  </header>
-
-  <!-- HERO -->
-  <section class="hero" id="inicio">
-    <div class="hero-glow"></div>
-    <div class="hero-content">
-      <p class="hero-kicker reveal">🔥 Al carbón · Catacaos</p>
-      <h1 class="hero-title reveal">
-        <span class="script">Pollo</span>
-        <span class="big">A LA BRASA</span>
-        <span class="amp">&amp; Fast Food</span>
-      </h1>
-      <p class="hero-sub reveal">Sabor que se antoja al paso. Arma tu pedido, recíbelo en casa y <b>síguelo en vivo</b> hasta tu puerta.</p>
-      <div class="hero-cta reveal">
-        <a href="#carta" class="btn btn-primary">Ver la carta</a>
-        <a href="#" class="btn btn-ghost js-wsp-direct">📲 WhatsApp 982 936 262</a>
-      </div>
-      <div class="hero-stats reveal">
-        <div><b id="statDesde">S/ 11</b><span>desde 1/8 de pollo</span></div>
-        <div><b id="statDelivery">S/ 3</b><span>costo de delivery</span></div>
-        <div><b>🛵</b><span>seguimiento en vivo</span></div>
-      </div>
-    </div>
-    <div class="hero-visual reveal">
-      <div class="plate">
-        <div class="plate-ring"></div>
-        <img class="plate-photo" src="img/pollo-entero.webp" alt="Pollo a la brasa con papas y ensalada" data-emoji="🍗" data-fallback-class="plate-emoji" width="800" height="600" />
-        <div class="price-chip">Pollo entero<br><b id="chipPrecio">S/ 57</b></div>
-      </div>
-    </div>
-  </section>
-
-  <div class="marquee" aria-hidden="true">
-    <div class="marquee-track">
-      <span>POLLO A LA BRASA</span>★<span>BROASTER</span>★<span>ALITAS PICANTES</span>★<span>SALCHIPAPA</span>★<span>MOSTRITO</span>★<span>HAMBURGUESAS</span>★
-      <span>POLLO A LA BRASA</span>★<span>BROASTER</span>★<span>ALITAS PICANTES</span>★<span>SALCHIPAPA</span>★<span>MOSTRITO</span>★<span>HAMBURGUESAS</span>★
-    </div>
+    <a href="#" class="track-chip" id="trackChip" hidden></a>
   </div>
-
-  <!-- CARTA -->
-  <section class="menu" id="carta">
-    <div class="section-head reveal">
-      <p class="kicker">Nuestra carta</p>
-      <h2>Elige tu <span>antojo</span></h2>
-    </div>
-
-    <div class="toolbar">
-      <div class="tabs" id="tabs" role="tablist" aria-label="Categorías"></div>
-      <label class="search">
-        <span aria-hidden="true">🔍</span>
-        <input type="search" id="search" placeholder="Buscar: alitas, salchipapa..." autocomplete="off" maxlength="40" aria-label="Buscar plato" />
-      </label>
-    </div>
-
-    <div class="grid" id="grid" aria-live="polite"></div>
-    <p class="empty" id="empty" hidden>No encontramos ese plato 😕 Prueba con otra palabra.</p>
-    <p class="empty" id="loadError" hidden>No pudimos actualizar la carta. Revisa tu conexión. <button class="link-btn" id="retryLoad" type="button">Reintentar</button></p>
-  </section>
-
-  <!-- UBICACIÓN -->
-  <section class="location" id="ubicacion">
-    <div class="loc-card reveal">
-      <div>
-        <p class="kicker">Visítanos</p>
-        <h2>Jr. Zepita <span>#349</span></h2>
-        <p class="muted">Catacaos · Piura</p>
-        <p class="muted small" id="horario"></p>
-      </div>
-      <div class="loc-actions">
-        <a class="btn btn-primary" id="mapsBtn" target="_blank" rel="noopener noreferrer">📍 Cómo llegar</a>
-        <a class="btn btn-ghost js-wsp-direct" href="#">📲 Escríbenos</a>
-      </div>
-    </div>
-  </section>
-
-  <footer class="footer">
-    <img src="img/logo.webp" alt="" class="footer-logo" width="499" height="284" loading="lazy" />
-    <p><b>Antojitos al Paso</b> · Delivery <span id="footPhone"></span></p>
-    <p class="credit">Desarrollado por <b>MAFC SOFTWARE EIRL</b></p>
-  </footer>
-
-  <!-- Botón flotante WhatsApp -->
-  <a href="#" class="fab-wsp js-wsp-direct" aria-label="Escribir por WhatsApp">
-    <svg viewBox="0 0 32 32" width="30" height="30" fill="#fff" aria-hidden="true"><path d="M16 3C8.8 3 3 8.7 3 15.8c0 2.5.7 4.9 2 7L3 29l6.4-2c2 1.1 4.3 1.7 6.6 1.7 7.2 0 13-5.7 13-12.8S23.2 3 16 3zm0 23.4c-2.1 0-4.1-.6-5.9-1.6l-.4-.2-3.8 1.2 1.2-3.7-.3-.4c-1.2-1.8-1.8-3.8-1.8-5.9C5 10 9.9 5.2 16 5.2S27 10 27 15.8s-4.9 10.6-11 10.6zm6-7.9c-.3-.2-1.9-.9-2.2-1-.3-.1-.5-.2-.7.2-.2.3-.8 1-1 1.2-.2.2-.4.2-.7.1-.3-.2-1.4-.5-2.6-1.6-1-.9-1.6-1.9-1.8-2.2-.2-.3 0-.5.1-.7l.5-.6c.2-.2.2-.3.3-.6.1-.2 0-.4 0-.6l-1-2.4c-.3-.6-.5-.5-.7-.5h-.6c-.2 0-.6.1-.9.4-.3.3-1.2 1.1-1.2 2.8s1.2 3.2 1.4 3.5c.2.2 2.4 3.6 5.8 5 .8.4 1.4.6 1.9.7.8.3 1.5.2 2.1.1.6-.1 1.9-.8 2.2-1.5.3-.7.3-1.4.2-1.5-.1-.1-.3-.2-.6-.4z"/></svg>
-  </a>
-
-  <!-- Acceso rápido al último pedido -->
-  <a href="#" class="track-chip" id="trackChip" hidden>🛵 Seguir mi pedido</a>
 
   <!-- CARRITO -->
   <div class="overlay" id="overlay"></div>
   <aside class="drawer" id="drawer" aria-label="Mi pedido" aria-hidden="true">
     <div class="drawer-head">
       <h3>Mi pedido</h3>
-      <button class="icon-btn" id="closeCart" type="button" aria-label="Cerrar">✕</button>
+      <button class="icon-btn" id="closeCart" type="button" aria-label="Cerrar"><svg class="ic" aria-hidden="true"><use href="#i-x"></use></svg></button>
     </div>
     <div class="drawer-body" id="cartItems"></div>
     <form class="drawer-foot" id="orderForm" novalidate>
-      <div class="order-type" role="radiogroup" aria-label="Tipo de pedido">
-        <label><input type="radio" name="tipo" value="delivery" checked /> 🛵 Delivery</label>
-        <label><input type="radio" name="tipo" value="recojo" /> 🏪 Recojo</label>
-      </div>
-      <input class="field" id="cliNombre" name="nombre" placeholder="Tu nombre *" maxlength="60" autocomplete="name" required />
-      <input class="field" id="cliTelefono" name="telefono" placeholder="Celular * (9 dígitos)" maxlength="15" inputmode="tel" autocomplete="tel" required />
-      <input class="field" id="cliDireccion" name="direccion" placeholder="Dirección y referencia *" maxlength="200" autocomplete="street-address" />
-      <select class="field" id="cliPago" name="pago" aria-label="Método de pago"></select>
-      <textarea class="field" id="cliNota" name="nota" rows="2" maxlength="300" placeholder="Notas: cremas, sin ají, pago con S/ 50..."></textarea>
+      <div class="order-type" id="orderType" role="radiogroup" aria-label="Tipo de pedido"></div>
+      <input class="field" id="cliNombre" placeholder="Tu nombre *" maxlength="60" autocomplete="name" />
+      <input class="field" id="cliTelefono" placeholder="Celular * (9 dígitos)" maxlength="15" inputmode="tel" autocomplete="tel" />
+      <input class="field" id="cliDireccion" placeholder="Dirección y referencia *" maxlength="200" autocomplete="street-address" />
+      <div class="pay-opts" id="payOpts" role="radiogroup" aria-label="Método de pago"></div>
+      <textarea class="field" id="cliNota" rows="2" maxlength="300" placeholder="Notas: cremas, sin ají, pago con S/ 50..."></textarea>
       <div class="sum-row"><span>Subtotal</span><span id="cartSubtotal">S/ 0.00</span></div>
-      <div class="sum-row" id="rowDelivery"><span>🛵 Delivery</span><span id="cartDelivery">S/ 0.00</span></div>
+      <div class="sum-row" id="rowDelivery"><span class="icon-line"><svg class="ic" aria-hidden="true"><use href="#i-moto"></use></svg> Delivery</span><span id="cartDelivery">S/ 0.00</span></div>
       <div class="total-row"><span>Total</span><b id="cartTotal">S/ 0.00</b></div>
       <button class="btn btn-wsp" id="sendOrder" type="submit">Confirmar pedido</button>
       <button class="link-btn" id="clearCart" type="button">Vaciar pedido</button>
     </form>
   </aside>
 
-  <!-- Confirmación del pedido -->
   <div class="modal" id="okModal" hidden role="dialog" aria-modal="true" aria-labelledby="okTitle">
     <div class="modal-card">
-      <div class="modal-icon">🎉</div>
-      <h3 id="okTitle">¡Pedido recibido!</h3>
-      <p class="muted">Tu código de pedido es</p>
+      <div class="modal-icon" id="okIcon"></div>
+      <h3 id="okTitle"></h3>
+      <p class="muted" id="okCodeLbl">Tu código de pedido es</p>
       <p class="order-code" id="okCode"></p>
       <p class="muted small" id="okTotal"></p>
-      <a class="btn btn-wsp" id="okWsp" target="_blank" rel="noopener noreferrer">📲 Avisar por WhatsApp</a>
-      <a class="btn btn-primary" id="okTrack">🛵 Ver seguimiento en vivo</a>
+      <a class="btn btn-wsp" id="okWsp" target="_blank" rel="noopener noreferrer"><svg class="ic" aria-hidden="true"><use href="#i-whatsapp"></use></svg> Avisar por WhatsApp</a>
+      <a class="btn btn-primary" id="okTrack"><svg class="ic" aria-hidden="true"><use href="#i-moto"></use></svg> Ver seguimiento en vivo</a>
       <button class="link-btn" id="okClose" type="button">Seguir viendo la carta</button>
     </div>
   </div>
@@ -169,7 +149,7 @@
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
   <script src="js/config.js"></script>
-  <script src="js/data.js"></script>
+  <script src="js/icons.js"></script>
   <script src="js/common.js"></script>
   <script src="js/store.js"></script>
   <script src="js/app.js"></script>

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <title>Panel Admin · Antojitos al Paso</title>
+  <title>Panel del negocio</title>
   <meta name="robots" content="noindex, nofollow" />
   <meta name="referrer" content="no-referrer" />
   <meta name="theme-color" content="#0d0a08" />
@@ -18,40 +18,39 @@
   <!-- LOGIN -->
   <main class="login" id="loginView" hidden>
     <form class="login-card" id="loginForm" novalidate>
-      <img src="img/logo.webp" alt="Antojitos al Paso" class="login-logo" width="499" height="284" />
-      <h1>Panel <span>Admin</span></h1>
-      <input class="field" id="loginEmail" type="email" placeholder="Correo" autocomplete="username" maxlength="120" required />
-      <input class="field" id="loginPass" type="password" placeholder="Contraseña" autocomplete="current-password" maxlength="128" required />
+      <span class="login-icon"><svg class="ic" aria-hidden="true"><use href="#i-store"></use></svg></span>
+      <h1>Panel del <span>negocio</span></h1>
+      <p class="muted small" id="loginPlat"></p>
+      <input class="field" id="loginEmail" type="email" placeholder="Correo" autocomplete="username" maxlength="120" />
+      <input class="field" id="loginPass" type="password" placeholder="Contraseña" autocomplete="current-password" maxlength="128" />
       <button class="btn btn-primary" id="loginBtn" type="submit">Ingresar</button>
       <p class="muted small" id="loginMsg" role="alert"></p>
-      <a href="index.html" class="link-btn">← Volver a la carta</a>
     </form>
   </main>
 
-  <!-- PANEL -->
   <div id="appView" hidden>
     <header class="admin-top">
-      <img src="img/logo.webp" alt="Antojitos al Paso" class="brand-logo" width="499" height="284" />
-      <nav class="admin-tabs" role="tablist" aria-label="Secciones del panel">
-        <button class="tab active" type="button" role="tab" data-view="pedidos" aria-selected="true">🧾 Pedidos <span class="pill" id="pillActivos" hidden>0</span></button>
-        <button class="tab" type="button" role="tab" data-view="carta" aria-selected="false">🍗 Carta y stock</button>
-        <button class="tab" type="button" role="tab" data-view="ajustes" aria-selected="false">⚙️ Ajustes</button>
+      <div class="admin-brand" id="adminBrand"></div>
+      <select class="field field-sm" id="negSelect" aria-label="Negocio" hidden></select>
+      <nav class="admin-tabs" role="tablist" aria-label="Secciones">
+        <button class="tab active" type="button" role="tab" data-view="pedidos" aria-selected="true"><svg class="ic" aria-hidden="true"><use href="#i-receipt"></use></svg><span>Pedidos</span> <span class="pill" id="pillActivos" hidden>0</span></button>
+        <button class="tab" type="button" role="tab" data-view="carta" aria-selected="false"><svg class="ic" aria-hidden="true"><use href="#i-grid"></use></svg><span>Carta</span></button>
+        <button class="tab" type="button" role="tab" data-view="negocio" aria-selected="false"><svg class="ic" aria-hidden="true"><use href="#i-sliders"></use></svg><span>Negocio</span></button>
       </nav>
       <div class="admin-user">
-        <span class="muted small" id="userEmail"></span>
-        <button class="btn btn-ghost btn-sm" id="logoutBtn" type="button">Salir</button>
+        <a class="btn btn-ghost btn-sm" id="platLink" href="plataforma.html" hidden><svg class="ic" aria-hidden="true"><use href="#i-building"></use></svg> Plataforma</a>
+        <a class="btn btn-ghost btn-sm" id="verCarta" target="_blank" rel="noopener"><svg class="ic" aria-hidden="true"><use href="#i-external"></use></svg> Ver carta</a>
+        <button class="btn btn-ghost btn-sm" id="logoutBtn" type="button" aria-label="Salir"><svg class="ic" aria-hidden="true"><use href="#i-logout"></use></svg></button>
       </div>
     </header>
-
-    <div class="store-banner demo" id="demoBanner" hidden>🧪 MODO DEMO: los cambios solo se guardan en este navegador. Configura Supabase en js/config.js para producción.</div>
 
     <!-- PEDIDOS -->
     <section class="admin-view" id="view-pedidos">
       <div class="kpis">
-        <div class="kpi"><span>Pedidos hoy</span><b id="kpiPedidos">0</b></div>
-        <div class="kpi"><span>Ventas hoy</span><b id="kpiVentas">S/ 0.00</b></div>
-        <div class="kpi"><span>Delivery hoy</span><b id="kpiDelivery">S/ 0.00</b></div>
-        <div class="kpi"><span>Activos</span><b id="kpiActivos">0</b></div>
+        <div class="kpi"><svg class="ic" aria-hidden="true"><use href="#i-receipt"></use></svg><span>Pedidos hoy</span><b id="kpiPedidos">0</b></div>
+        <div class="kpi"><svg class="ic" aria-hidden="true"><use href="#i-chart"></use></svg><span>Ventas hoy</span><b id="kpiVentas">S/ 0.00</b></div>
+        <div class="kpi"><svg class="ic" aria-hidden="true"><use href="#i-moto"></use></svg><span>Delivery hoy</span><b id="kpiDelivery">S/ 0.00</b></div>
+        <div class="kpi"><svg class="ic" aria-hidden="true"><use href="#i-bell"></use></svg><span>Activos</span><b id="kpiActivos">0</b></div>
       </div>
       <div class="admin-bar">
         <div class="tabs" id="orderFilters">
@@ -65,7 +64,7 @@
             <option value="hoy">Hoy</option>
             <option value="7">Últimos 7 días</option>
           </select>
-          <label class="switch-row"><input type="checkbox" id="sonido" checked /> 🔔 Sonido</label>
+          <label class="switch-row"><input type="checkbox" id="sonido" checked /> Sonido</label>
           <span class="muted small" id="syncInfo"></span>
         </div>
       </div>
@@ -75,36 +74,116 @@
 
     <!-- CARTA -->
     <section class="admin-view" id="view-carta" hidden>
-      <p class="muted small">Activa o desactiva los platos según tu stock. Los cambios se ven en la carta al instante (los clientes se actualizan cada minuto).</p>
+      <div class="admin-bar">
+        <h2 class="admin-h2">Categorías</h2>
+        <button class="btn btn-ghost btn-sm" id="addCat" type="button"><svg class="ic" aria-hidden="true"><use href="#i-plus"></use></svg> Categoría</button>
+      </div>
+      <div class="cat-list" id="catList"></div>
+      <div class="admin-bar">
+        <h2 class="admin-h2">Platos <span class="muted small" id="prodCount"></span></h2>
+        <button class="btn btn-primary btn-sm" id="addProd" type="button"><svg class="ic" aria-hidden="true"><use href="#i-plus"></use></svg> Nuevo plato</button>
+      </div>
       <div class="admin-products" id="adminProducts"></div>
     </section>
 
-    <!-- AJUSTES -->
-    <section class="admin-view" id="view-ajustes" hidden>
-      <form class="settings" id="settingsForm" novalidate>
-        <label class="setting">
-          <span><b>Tienda abierta</b><small class="muted">Si la apagas, nadie puede hacer pedidos en línea.</small></span>
-          <input type="checkbox" class="toggle" id="setAbierta" />
-        </label>
-        <label class="setting">
-          <span><b>Costo de delivery (S/)</b><small class="muted">Se suma a los pedidos con delivery.</small></span>
-          <input class="field field-sm" id="setDelivery" type="number" min="0" max="100" step="0.10" inputmode="decimal" />
-        </label>
-        <label class="setting col">
-          <span><b>Aviso en la carta</b><small class="muted">Ej: "Hoy 2x1 en salchipapas" (máx. 200). Déjalo vacío para ocultarlo.</small></span>
-          <input class="field" id="setMensaje" maxlength="200" />
-        </label>
-        <button class="btn btn-primary" id="saveSettings" type="submit">Guardar ajustes</button>
+    <!-- NEGOCIO -->
+    <section class="admin-view" id="view-negocio" hidden>
+      <form class="settings" id="negForm" novalidate>
+        <div class="share-box">
+          <div><b>Enlace de tu carta</b><span class="muted small" id="shareUrl"></span></div>
+          <button class="btn btn-ghost btn-sm" type="button" id="copyLink"><svg class="ic" aria-hidden="true"><use href="#i-copy"></use></svg> Copiar</button>
+        </div>
+
+        <h3 class="set-h"><svg class="ic" aria-hidden="true"><use href="#i-power"></use></svg> Estado</h3>
+        <label class="setting"><span><b>Tienda abierta</b><small class="muted">Si la apagas, nadie puede hacer pedidos.</small></span><input type="checkbox" class="toggle" id="fAbierta" /></label>
+        <label class="setting col"><span><b>Aviso en la carta</b><small class="muted">Ej: "Hoy 2x1 en salchipapas". Vacío = oculto.</small></span><input class="field" id="fMensaje" maxlength="200" /></label>
+
+        <h3 class="set-h"><svg class="ic" aria-hidden="true"><use href="#i-store"></use></svg> Datos</h3>
+        <div class="set-grid">
+          <label class="lbl">Nombre *<input class="field" id="fNombre" maxlength="60" /></label>
+          <label class="lbl">Eslogan<input class="field" id="fEslogan" maxlength="120" /></label>
+          <label class="lbl">WhatsApp (9 dígitos)<input class="field" id="fWhatsapp" maxlength="9" inputmode="numeric" /></label>
+          <label class="lbl">Horario<input class="field" id="fHorario" maxlength="120" /></label>
+          <label class="lbl">Dirección<input class="field" id="fDireccion" maxlength="150" /></label>
+          <label class="lbl">Ciudad<input class="field" id="fCiudad" maxlength="60" /></label>
+        </div>
+
+        <h3 class="set-h"><svg class="ic" aria-hidden="true"><use href="#i-palette"></use></svg> Imagen de marca</h3>
+        <div class="set-grid">
+          <div class="img-field" data-campo="logo">
+            <span class="lbl">Logo</span>
+            <div class="img-prev" id="prevLogo"></div>
+            <div class="img-actions">
+              <label class="btn btn-ghost btn-sm"><svg class="ic" aria-hidden="true"><use href="#i-image"></use></svg> Subir<input type="file" accept="image/*" hidden data-subir="logo" /></label>
+              <button class="btn btn-ghost btn-sm" type="button" data-quitar="logo">Quitar</button>
+            </div>
+          </div>
+          <div class="img-field" data-campo="portada">
+            <span class="lbl">Foto principal</span>
+            <div class="img-prev" id="prevPortada"></div>
+            <div class="img-actions">
+              <label class="btn btn-ghost btn-sm"><svg class="ic" aria-hidden="true"><use href="#i-image"></use></svg> Subir<input type="file" accept="image/*" hidden data-subir="portada" /></label>
+              <button class="btn btn-ghost btn-sm" type="button" data-quitar="portada">Quitar</button>
+            </div>
+          </div>
+          <label class="lbl">Color principal<input type="color" class="field color" id="fColor1" /></label>
+          <label class="lbl">Color secundario<input type="color" class="field color" id="fColor2" /></label>
+        </div>
+
+        <h3 class="set-h"><svg class="ic" aria-hidden="true"><use href="#i-moto"></use></svg> Pedidos y pagos</h3>
+        <label class="setting"><span><b>Delivery</b><small class="muted">Permite pedidos a domicilio.</small></span><input type="checkbox" class="toggle" id="fDelivery" /></label>
+        <label class="setting"><span><b>Costo de delivery (S/)</b></span><input class="field field-sm" id="fCosto" type="number" min="0" max="100" step="0.10" inputmode="decimal" /></label>
+        <label class="setting"><span><b>Recojo en local</b></span><input type="checkbox" class="toggle" id="fRecojo" /></label>
+        <div class="setting col"><span><b>Métodos de pago</b></span><div class="pay-checks" id="fPagos"></div></div>
+
+        <button class="btn btn-primary" id="saveNeg" type="submit">Guardar cambios</button>
       </form>
     </section>
+  </div>
+
+  <!-- Editor de plato -->
+  <div class="modal" id="prodModal" hidden role="dialog" aria-modal="true" aria-labelledby="prodTitle">
+    <form class="modal-card modal-wide" id="prodForm" novalidate>
+      <div class="modal-head">
+        <h3 id="prodTitle">Plato</h3>
+        <button class="icon-btn" type="button" data-cerrar aria-label="Cerrar"><svg class="ic" aria-hidden="true"><use href="#i-x"></use></svg></button>
+      </div>
+      <div class="prod-edit">
+        <div class="prod-photo">
+          <div class="img-prev big" id="pPrev"></div>
+          <div class="img-actions">
+            <label class="btn btn-ghost btn-sm"><svg class="ic" aria-hidden="true"><use href="#i-image"></use></svg> Foto<input type="file" accept="image/*" hidden id="pFile" /></label>
+            <button class="btn btn-ghost btn-sm" type="button" id="pQuitarFoto">Sin foto</button>
+          </div>
+          <p class="muted small">Sin foto se muestra el icono. Las fotos se comprimen solas (~30 KB).</p>
+        </div>
+        <div class="prod-fields">
+          <label class="lbl">Nombre *<input class="field" id="pNombre" maxlength="80" /></label>
+          <label class="lbl">Descripción<textarea class="field" id="pDesc" rows="2" maxlength="300"></textarea></label>
+          <div class="set-grid">
+            <label class="lbl">Precio (S/) *<input class="field" id="pPrecio" type="number" min="0" max="9999" step="0.10" inputmode="decimal" /></label>
+            <label class="lbl">Categoría *<select class="field" id="pCat"></select></label>
+            <label class="lbl">Etiqueta<select class="field" id="pTag"></select></label>
+            <label class="lbl lbl-row">Disponible<input type="checkbox" class="toggle" id="pDisp" /></label>
+          </div>
+          <span class="lbl">Icono</span>
+          <div class="icon-picker" id="pIconos" role="radiogroup" aria-label="Icono del plato"></div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-danger btn-sm" type="button" id="pBorrar"><svg class="ic" aria-hidden="true"><use href="#i-trash"></use></svg> Eliminar</button>
+        <button class="btn btn-primary" type="submit" id="pGuardar">Guardar</button>
+      </div>
+    </form>
   </div>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
   <script src="js/config.js"></script>
-  <script src="js/data.js"></script>
+  <script src="js/icons.js"></script>
   <script src="js/common.js"></script>
   <script src="js/store.js"></script>
+  <script src="js/imagen.js"></script>
   <script src="js/admin.js"></script>
 </body>
 </html>

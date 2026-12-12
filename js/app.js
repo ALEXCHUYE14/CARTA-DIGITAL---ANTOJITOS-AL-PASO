@@ -1,21 +1,39 @@
-/* ===== Antojitos al Paso · Carta pública ===== */
+/* ===== Carta pública (multi-negocio) ===== */
 (() => {
   "use strict";
   const $ = (s, el = document) => el.querySelector(s);
   const $$ = (s, el = document) => [...el.querySelectorAll(s)];
-  const { esc, money, toCents, normalize, TAGS, validarCliente, mensajeError, wspLink, toast, CODIGO_RE } = U;
+  const { esc, money, moneyCorto, toCents, normalize, TAGS, PAGOS, validarCliente, mensajeError, wspLink, toast, CODIGO_RE } = U;
 
-  const CART_KEY = "antojitos_cart_v2";
-  const MIS_PEDIDOS_KEY = "antojitos_mis_pedidos_v1";
+  const SLUG = U.slugActual();
+  const CART_KEY = `cd_cart_${SLUG}`;
+  const MIS_PEDIDOS_KEY = "cd_mis_pedidos_v1";
+  const CLIENTE_KEY = "cd_cliente_v1";
   const MAX_QTY = 50;
-  const REFRESH_MS = 60000;
+  const REFRESH_MS = 180000;   // revisa si la carta cambió cada 3 min (solo la versión: pocos bytes)
 
-  let productos = PRODUCTOS_BASE.map(U.cleanProduct).filter(Boolean);
-  let ajustes = { tienda_abierta: true, costo_delivery: NEGOCIO.costoDeliveryDefault, mensaje: "" };
+  let negocio = U.cleanNegocio({});
+  let categorias = [];
+  let productos = [];
   let filtro = "todos";
   let texto = "";
   let enviando = false;
-  let cargado = false;
+  let listo = false;
+
+  /* ---------- Estados de pantalla ---------- */
+  function pantalla(icon, titulo, textoP, reintentar) {
+    $("#site").hidden = true;
+    $("#stateScreen").hidden = false;
+    $("#stateIcon").innerHTML = ICON(icon);
+    $("#stateTitle").textContent = titulo;
+    $("#stateText").textContent = textoP;
+    $("#stateRetry").hidden = !reintentar;
+    document.body.classList.remove("is-loading");
+  }
+  $("#stateRetry").addEventListener("click", () => location.reload());
+
+  if (!Store.configurado) { pantalla("warning", "Carta sin configurar", "Falta configurar el servidor en js/config.js.", false); return; }
+  if (!SLUG) { pantalla("search", "Carta no encontrada", "Revisa el enlace que te compartieron.", false); return; }
 
   /* ---------- Carrito (validado al cargar) ---------- */
   let cart = {};
@@ -24,26 +42,16 @@
     if (raw && typeof raw === "object" && !Array.isArray(raw)) {
       for (const [id, q] of Object.entries(raw)) {
         const n = Number(q);
-        if (/^\d{1,6}$/.test(id) && Number.isInteger(n) && n > 0) cart[id] = Math.min(n, MAX_QTY);
+        if (/^\d{1,15}$/.test(id) && Number.isInteger(n) && n > 0) cart[id] = Math.min(n, MAX_QTY);
       }
     }
   } catch { cart = {}; }
   const saveCart = () => { try { localStorage.setItem(CART_KEY, JSON.stringify(cart)); } catch {} };
   const byId = id => productos.find(p => p.id === Number(id));
-  const catName = id => (CATEGORIAS.find(c => c.id === id) || {}).nombre || "";
+  const catById = id => categorias.find(c => c.id === Number(id));
+  const enlaceCarta = () => new URL(`./?n=${encodeURIComponent(SLUG)}`, location.href).href;
 
-  /* ---------- Datos fijos del negocio ---------- */
-  $$(".js-wsp-direct").forEach(a => {
-    a.href = wspLink(`Hola ${NEGOCIO.nombre} 👋, quiero hacer una consulta.`);
-    a.target = "_blank"; a.rel = "noopener noreferrer";
-  });
-  $("#mapsBtn").href = NEGOCIO.mapsUrl;
-  $("#footPhone").textContent = NEGOCIO.telefonoVisible;
-  $("#horario").textContent = NEGOCIO.horario;
-  $("#cliPago").innerHTML = `<option value="">💳 Método de pago *</option>` +
-    NEGOCIO.metodosPago.map(m => `<option value="${esc(m)}">${esc(m)}</option>`).join("");
-
-  /* ---------- Mis pedidos (acceso al seguimiento) ---------- */
+  /* ---------- Mis pedidos ---------- */
   function misPedidos() {
     try {
       const a = JSON.parse(localStorage.getItem(MIS_PEDIDOS_KEY));
@@ -51,31 +59,122 @@
     } catch { return []; }
   }
   function guardarMiPedido(codigo) {
-    const a = [{ codigo, at: Date.now() }, ...misPedidos().filter(x => x.codigo !== codigo)].slice(0, 10);
+    const a = [{ codigo, slug: SLUG, at: Date.now() }, ...misPedidos().filter(x => x.codigo !== codigo)].slice(0, 10);
     try { localStorage.setItem(MIS_PEDIDOS_KEY, JSON.stringify(a)); } catch {}
     pintarTrackChip();
   }
   const trackUrl = codigo => new URL(`seguimiento.html?c=${encodeURIComponent(codigo)}`, location.href).href;
   function pintarTrackChip() {
-    const ultimo = misPedidos()[0];
+    const ultimo = misPedidos().find(x => x.slug === SLUG);
     const chip = $("#trackChip");
-    // Se muestra durante 6 horas tras el último pedido
     if (ultimo && Date.now() - ultimo.at < 6 * 3600 * 1000) {
       chip.href = trackUrl(ultimo.codigo);
+      chip.innerHTML = `${ICON("moto")}<span>Seguir mi pedido</span>`;
       chip.hidden = false;
       $("#navTrack").href = chip.href;
     } else chip.hidden = true;
   }
 
+  /* ---------- Pintar datos del negocio ---------- */
+  function pintarNegocio() {
+    const n = negocio;
+    U.aplicarTema(n.color1, n.color2);
+    document.title = `${n.nombre} · Carta Digital`;
+
+    const logo = Store.mediaUrl(n.logo);
+    $("#brand").innerHTML = logo
+      ? `<img src="${esc(logo)}" alt="${esc(n.nombre)}" class="brand-logo">`
+      : `<span class="brand-mark">${esc(n.nombre.split(/\s+/).map(w => w[0]).join("").slice(0, 2).toUpperCase())}</span><span class="brand-text">${esc(n.nombre)}</span>`;
+
+    $("#heroKicker").innerHTML = `${ICON("flame")}<span>${esc(n.ciudad || "Carta digital")}</span>`;
+    const palabras = n.nombre.split(/\s+/);
+    const script = palabras.length > 1 ? palabras[0] : "";
+    const resto = palabras.length > 1 ? palabras.slice(1).join(" ") : n.nombre;
+    $("#heroTitle").innerHTML = `${script ? `<span class="script">${esc(script)}</span>` : ""}<span class="big">${esc(resto.toUpperCase())}</span>${n.eslogan ? `<span class="amp">${esc(n.eslogan)}</span>` : ""}`;
+
+    const conWsp = !!n.whatsapp;
+    const telVisible = conWsp ? n.whatsapp.replace(/(\d{3})(\d{3})(\d{3})/, "$1 $2 $3") : "";
+    $$(".js-wsp-direct").forEach(a => {
+      a.hidden = !conWsp;
+      if (conWsp) { a.href = wspLink(`Hola ${n.nombre}, quiero hacer una consulta.`, n.whatsapp); a.target = "_blank"; a.rel = "noopener noreferrer"; }
+    });
+    $("#heroWsp").innerHTML = `${ICON("whatsapp")} WhatsApp ${esc(telVisible)}`;
+    $("#locWsp").innerHTML = `${ICON("whatsapp")} Escríbenos`;
+
+    const portada = Store.mediaUrl(n.portada) || Store.mediaUrl(productos.find(p => p.img)?.img);
+    const plate = $("#plate");
+    $$(".plate-photo, .plate-emoji", plate).forEach(e => e.remove());
+    plate.insertAdjacentHTML("afterbegin", portada
+      ? `<img class="plate-photo" src="${esc(portada)}" alt="" data-icon="plato" data-fallback-class="plate-emoji">`
+      : `<span class="plate-emoji">${ICON("plato")}</span>`);
+
+    $("#locDir").textContent = n.direccion || n.nombre;
+    $("#locCiudad").textContent = n.ciudad;
+    $("#horario").innerHTML = n.horario ? `${ICON("clock")}<span>${esc(n.horario)}</span>` : "";
+    const mapsQ = [n.direccion, n.ciudad].filter(Boolean).join(", ");
+    $("#mapsBtn").hidden = !mapsQ;
+    $("#mapsBtn").href = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(mapsQ)}`;
+    $("#mapsBtn").innerHTML = `${ICON("pin")} Cómo llegar`;
+    $("#ubicacion").hidden = !n.direccion && !n.ciudad && !n.horario;
+
+    $("#footLogo").hidden = !logo;
+    if (logo) $("#footLogo").src = logo;
+    $("#footName").textContent = n.nombre;
+    $("#footPhone").textContent = telVisible ? `· WhatsApp ${telVisible}` : "";
+    $("#footCredit").textContent = APP_CONFIG.credito || APP_CONFIG.plataforma || "";
+
+    // Tipo de pedido y pagos (solo lo que el negocio ofrece)
+    const tipos = [n.delivery_activo && ["delivery", "moto", "Delivery"], n.recojo_activo && ["recojo", "store", "Recojo"]].filter(Boolean);
+    const tipoPrevio = tipoActual();
+    $("#orderType").innerHTML = tipos.map(([v, ic, l], i) =>
+      `<label><input type="radio" name="tipo" value="${v}" ${(tipoPrevio === v || (!tipos.some(t => t[0] === tipoPrevio) && i === 0)) ? "checked" : ""}> ${ICON(ic)} ${l}</label>`).join("");
+    const pagoPrevio = $('input[name="pago"]:checked')?.value || leerCliente().pago;
+    $("#payOpts").innerHTML = n.metodos_pago.map(m =>
+      `<label><input type="radio" name="pago" value="${esc(m)}" ${m === pagoPrevio ? "checked" : ""}> ${ICON(PAGOS[m] || "wallet")} ${esc(m)}</label>`).join("");
+    $("#cliDireccion").hidden = tipoActual() !== "delivery";
+    pintarBanner();
+  }
+
+  function pintarHero() {
+    const disp = productos.filter(p => p.disponible);
+    const stats = [];
+    if (disp.length) stats.push(`<div><b>${moneyCorto(Math.min(...disp.map(p => p.cents)))}</b><span>platos desde</span></div>`);
+    if (negocio.delivery_activo) stats.push(`<div><b>${negocio.costo_delivery ? moneyCorto(toCents(negocio.costo_delivery)) : "Gratis"}</b><span>costo de delivery</span></div>`);
+    stats.push(`<div><b class="stat-ic">${ICON("moto")}</b><span>seguimiento en vivo</span></div>`);
+    $("#heroStats").innerHTML = stats.join("");
+
+    const estrella = productos.find(p => p.tag === "top" && p.disponible) || disp[0];
+    const chip = $("#priceChip");
+    chip.hidden = !estrella;
+    if (estrella) chip.innerHTML = `${esc(estrella.nombre)}<br><b>${moneyCorto(estrella.cents)}</b>`;
+
+    const top = productos.filter(p => p.tag === "top").concat(productos.filter(p => p.tag !== "top")).slice(0, 6).map(p => p.nombre.toUpperCase());
+    const linea = top.map(t => `<span>${esc(t)}</span>${ICON("star", "mq-star")}`).join("");
+    $("#marquee").innerHTML = linea + linea;
+  }
+
+  function pintarBanner() {
+    const b = $("#storeBanner");
+    const msgs = [];
+    if (!negocio.tienda_abierta) msgs.push("Por ahora no estamos recibiendo pedidos en línea.");
+    if (negocio.mensaje) msgs.push(negocio.mensaje);
+    b.innerHTML = msgs.length ? `${ICON(negocio.tienda_abierta ? "megaphone" : "lock")}<span>${esc(msgs.join(" · "))}</span>` : "";
+    b.hidden = !msgs.length;
+    document.body.classList.toggle("has-banner", msgs.length > 0);
+  }
+
   /* ---------- Tabs y búsqueda ---------- */
-  const tabs = $("#tabs");
-  tabs.innerHTML = CATEGORIAS.map(c =>
-    `<button class="tab ${c.id === filtro ? "active" : ""}" type="button" role="tab" aria-selected="${c.id === filtro}" data-cat="${esc(c.id)}">${esc(c.icono)} ${esc(c.nombre)}</button>`
-  ).join("");
-  tabs.addEventListener("click", e => {
+  function pintarTabs() {
+    const ids = new Set(["todos", ...categorias.map(c => String(c.id))]);
+    if (!ids.has(filtro)) filtro = "todos";
+    const tabs = [{ id: "todos", nombre: "Todo", icono: "flame" }, ...categorias];
+    $("#tabs").innerHTML = tabs.map(c =>
+      `<button class="tab ${String(c.id) === filtro ? "active" : ""}" type="button" role="tab" aria-selected="${String(c.id) === filtro}" data-cat="${esc(c.id)}">${ICON(c.icono)}<span>${esc(c.nombre)}</span></button>`).join("");
+  }
+  $("#tabs").addEventListener("click", e => {
     const b = e.target.closest(".tab"); if (!b) return;
     filtro = b.dataset.cat;
-    $$(".tab", tabs).forEach(t => { t.classList.toggle("active", t === b); t.setAttribute("aria-selected", t === b); });
+    $$(".tab", $("#tabs")).forEach(t => { t.classList.toggle("active", t === b); t.setAttribute("aria-selected", t === b); });
     render();
   });
   let searchT;
@@ -89,65 +188,45 @@
     if (!p.disponible) return `<span class="sold-out">Agotado</span>`;
     const q = cart[p.id] || 0;
     return q
-      ? `<div class="qty"><button type="button" data-act="minus" data-id="${p.id}" aria-label="Quitar uno de ${esc(p.nombre)}">−</button><span>${q}</span><button type="button" data-act="plus" data-id="${p.id}" aria-label="Agregar otro ${esc(p.nombre)}">+</button></div>`
-      : `<button class="add" type="button" data-act="plus" data-id="${p.id}" ${ajustes.tienda_abierta ? "" : "disabled"}>+ Agregar</button>`;
-  }
-
-  function media(p) {
-    return p.img
-      ? `<img src="${esc(p.img)}" alt="${esc(p.nombre)}" loading="lazy" decoding="async" width="800" height="600" data-emoji="${esc(p.emoji)}">`
-      : `<span class="emoji">${esc(p.emoji)}</span>`;
+      ? `<div class="qty"><button type="button" data-act="minus" data-id="${p.id}" aria-label="Quitar uno de ${esc(p.nombre)}">${ICON("minus")}</button><span>${q}</span><button type="button" data-act="plus" data-id="${p.id}" aria-label="Agregar otro ${esc(p.nombre)}">${ICON("plus")}</button></div>`
+      : `<button class="add" type="button" data-act="plus" data-id="${p.id}" ${negocio.tienda_abierta ? "" : "disabled"}>${ICON("plus")} Agregar</button>`;
   }
 
   function render() {
     const list = productos.filter(p =>
-      (filtro === "todos" || p.cat === filtro) &&
-      (!texto || normalize(`${p.nombre} ${p.desc}`).includes(texto))
-    );
-    $("#empty").hidden = list.length > 0;
-    $("#grid").innerHTML = list.map((p, i) => `
+      (filtro === "todos" || String(p.cat) === filtro) &&
+      (!texto || normalize(`${p.nombre} ${p.desc}`).includes(texto)));
+    $("#empty").hidden = list.length > 0 || !listo;
+    $("#grid").innerHTML = list.map((p, i) => {
+      const src = Store.mediaUrl(p.img);
+      const tag = !p.disponible ? `<span class="badge out">${ICON("lock")} Agotado</span>`
+        : p.tag ? `<span class="badge ${p.tag}">${ICON(TAGS[p.tag].icon)} ${TAGS[p.tag].label}</span>` : "";
+      return `
       <article class="card ${p.disponible ? "" : "is-out"}" style="animation-delay:${Math.min(i, 12) * 40}ms">
         <div class="card-media">
-          ${media(p)}
-          ${!p.disponible ? `<span class="badge out">Agotado</span>` : p.tag ? `<span class="badge ${p.tag}">${TAGS[p.tag]}</span>` : ""}
+          ${src ? `<img src="${esc(src)}" alt="${esc(p.nombre)}" loading="lazy" decoding="async" width="640" height="480" data-icon="${esc(p.icono)}" data-fallback-class="ph-icon">`
+                : `<span class="ph-icon">${ICON(p.icono)}</span>`}
+          ${tag}
         </div>
         <div class="card-body">
-          <span class="card-cat">${esc(catName(p.cat))}</span>
+          <span class="card-cat">${ICON(catById(p.cat)?.icono || "plato")}${esc(catById(p.cat)?.nombre || "")}</span>
           <h3>${esc(p.nombre)}</h3>
           <p>${esc(p.desc)}</p>
           <div class="card-foot">
-            <span class="price"><small>${esc(NEGOCIO.moneda)}</small>${(p.cents / 100).toFixed(2)}</span>
+            <span class="price"><small>${U.MONEDA}</small>${(p.cents / 100).toFixed(2)}</span>
             <div class="ctrl" data-ctrl="${p.id}">${cardControls(p)}</div>
           </div>
         </div>
-      </article>`).join("");
-  }
-
-  function pintarHero() {
-    const brasa = productos.filter(p => p.cat === "brasa" && p.disponible);
-    if (brasa.length) $("#statDesde").textContent = money(Math.min(...brasa.map(p => p.cents))).replace(".00", "");
-    const entero = byId(1);
-    if (entero) $("#chipPrecio").textContent = money(entero.cents).replace(".00", "");
-    $("#statDelivery").textContent = money(toCents(ajustes.costo_delivery)).replace(".00", "");
-  }
-
-  function pintarBanner() {
-    const b = $("#storeBanner");
-    const msgs = [];
-    if (!ajustes.tienda_abierta) msgs.push("🔒 Por ahora no estamos recibiendo pedidos en línea.");
-    if (ajustes.mensaje) msgs.push(ajustes.mensaje);
-    if (Store.modo === "demo") msgs.push("🧪 Modo demostración");
-    b.textContent = msgs.join(" · ");
-    b.hidden = msgs.length === 0;
-    document.body.classList.toggle("has-banner", msgs.length > 0);
+      </article>`;
+    }).join("");
   }
 
   /* ---------- Carrito ---------- */
   function change(id, delta) {
     const p = byId(id);
     if (!p) return;
-    if (delta > 0 && (!p.disponible || !ajustes.tienda_abierta)) {
-      toast(!ajustes.tienda_abierta ? "🔒 No estamos recibiendo pedidos ahora" : `😕 ${p.nombre} está agotado`);
+    if (delta > 0 && (!p.disponible || !negocio.tienda_abierta)) {
+      toast(!negocio.tienda_abierta ? "No estamos recibiendo pedidos ahora" : `${p.nombre} está agotado`, 2400, "lock");
       return;
     }
     const actual = cart[p.id] || 0;
@@ -159,17 +238,15 @@
     if (ctrl) ctrl.innerHTML = cardControls(p);
     renderCart();
     if (delta > 0) {
-      toast(`${p.emoji} ${p.nombre} agregado`);
+      toast(`${p.nombre} agregado`, 1800, "check-circle");
       const b = $("#cartBtn"); b.classList.remove("bump"); void b.offsetWidth; b.classList.add("bump");
     }
   }
-
   document.addEventListener("click", e => {
     const b = e.target.closest("[data-act]"); if (!b || b.disabled) return;
     change(b.dataset.id, b.dataset.act === "plus" ? 1 : -1);
   });
 
-  /** Quita del carrito lo que ya no existe o está agotado. Devuelve nombres quitados. */
   function sanearCarrito() {
     const quitados = [];
     for (const id of Object.keys(cart)) {
@@ -180,7 +257,10 @@
     return quitados;
   }
 
-  const tipoActual = () => ($('input[name="tipo"]:checked')?.value === "recojo" ? "recojo" : "delivery");
+  function tipoActual() {
+    const v = $('input[name="tipo"]:checked')?.value;
+    return v === "recojo" || v === "delivery" ? v : negocio.delivery_activo ? "delivery" : "recojo";
+  }
 
   function totals() {
     let items = 0, sub = 0;
@@ -188,7 +268,7 @@
       const p = byId(id);
       if (p && p.disponible) { items += q; sub += p.cents * q; }
     }
-    const envio = items > 0 && tipoActual() === "delivery" ? toCents(ajustes.costo_delivery) : 0;
+    const envio = items > 0 && tipoActual() === "delivery" ? toCents(negocio.costo_delivery) : 0;
     return { items, sub, envio, total: sub + envio };
   }
 
@@ -199,24 +279,23 @@
     $("#cartDelivery").textContent = money(envio);
     $("#rowDelivery").hidden = tipoActual() !== "delivery";
     $("#cartTotal").textContent = money(total);
-    $("#sendOrder").disabled = items === 0 || enviando || !ajustes.tienda_abierta || !cargado;
-    $("#sendOrder").textContent = !ajustes.tienda_abierta ? "🔒 Pedidos cerrados por ahora"
-      : enviando ? "Enviando pedido…" : !cargado ? "Cargando carta…" : `Confirmar pedido · ${money(total)}`;
+    const btn = $("#sendOrder");
+    btn.disabled = items === 0 || enviando || !negocio.tienda_abierta || !listo;
+    btn.textContent = !negocio.tienda_abierta ? "Pedidos cerrados por ahora"
+      : enviando ? "Enviando pedido…" : !listo ? "Cargando carta…" : `Confirmar pedido · ${money(total)}`;
     const ids = Object.keys(cart).filter(id => byId(id));
     $("#cartItems").innerHTML = ids.length
       ? ids.map(id => {
           const p = byId(id);
-          const thumb = p.img
-            ? `<img src="${esc(p.img)}" alt="" loading="lazy" data-emoji="${esc(p.emoji)}" data-fallback-class="ci-emoji-txt">`
-            : `<span class="ci-emoji-txt">${esc(p.emoji)}</span>`;
+          const src = Store.mediaUrl(p.img);
           return `
-          <div class="ci ${p.disponible ? "" : "is-out"}">
-            <div class="ci-emoji">${thumb}</div>
+          <div class="ci">
+            <div class="ci-thumb">${src ? `<img src="${esc(src)}" alt="" loading="lazy" data-icon="${esc(p.icono)}">` : `<span class="ph-icon">${ICON(p.icono)}</span>`}</div>
             <div class="ci-info"><b>${esc(p.nombre)}</b><span>${money(p.cents * cart[id])}</span></div>
-            <div class="qty"><button type="button" data-act="minus" data-id="${p.id}" aria-label="Quitar">−</button><span>${cart[id]}</span><button type="button" data-act="plus" data-id="${p.id}" aria-label="Agregar">+</button></div>
+            <div class="qty"><button type="button" data-act="minus" data-id="${p.id}" aria-label="Quitar">${ICON("minus")}</button><span>${cart[id]}</span><button type="button" data-act="plus" data-id="${p.id}" aria-label="Agregar">${ICON("plus")}</button></div>
           </div>`;
         }).join("")
-      : `<div class="cart-empty"><div>🍗</div>Tu pedido está vacío.<br>¡Agrega algo rico de la carta!</div>`;
+      : `<div class="cart-empty">${ICON("bag")}<p>Tu pedido está vacío.<br>¡Agrega algo rico de la carta!</p></div>`;
   }
 
   /* ---------- Drawer ---------- */
@@ -242,167 +321,166 @@
     if (e.key !== "Escape") return;
     if (!$("#okModal").hidden) cerrarModal(); else closeCart();
   });
-
   $("#clearCart").addEventListener("click", () => {
-    if (!Object.keys(cart).length) return;
-    if (!confirm("¿Vaciar tu pedido?")) return;
+    if (!Object.keys(cart).length || !confirm("¿Vaciar tu pedido?")) return;
     cart = {}; saveCart(); renderCart(); render();
   });
+  $("#orderType").addEventListener("change", () => { $("#cliDireccion").hidden = tipoActual() !== "delivery"; renderCart(); });
 
-  $$('input[name="tipo"]').forEach(r => r.addEventListener("change", () => {
-    $("#cliDireccion").hidden = tipoActual() !== "delivery";
-    renderCart();
-  }));
-
-  // Guarda los datos del cliente para el próximo pedido (solo en su dispositivo)
-  const CLIENTE_KEY = "antojitos_cliente_v1";
-  try {
-    const c = JSON.parse(localStorage.getItem(CLIENTE_KEY)) || {};
+  function leerCliente() {
+    try { const c = JSON.parse(localStorage.getItem(CLIENTE_KEY)); return c && typeof c === "object" ? c : {}; }
+    catch { return {}; }
+  }
+  (() => {
+    const c = leerCliente();
     if (typeof c.nombre === "string") $("#cliNombre").value = c.nombre.slice(0, 60);
     if (typeof c.telefono === "string") $("#cliTelefono").value = c.telefono.slice(0, 15);
     if (typeof c.direccion === "string") $("#cliDireccion").value = c.direccion.slice(0, 200);
-    if (NEGOCIO.metodosPago.includes(c.pago)) $("#cliPago").value = c.pago;
-  } catch {}
+  })();
 
   /* ---------- Enviar pedido ---------- */
   function mensajeWhatsApp(r, codigo) {
     const lineas = (r.items || []).map(it => `• ${it.qty} x ${it.nombre} — ${money(toCents(it.precio) * it.qty)}`);
     return [
-      `🔥 *NUEVO PEDIDO${codigo ? ` #${codigo}` : ""} · ${NEGOCIO.nombre.toUpperCase()}*`, "",
+      `*NUEVO PEDIDO${codigo ? ` #${codigo}` : ""} · ${negocio.nombre.toUpperCase()}*`, "",
       ...lineas, "",
       `Subtotal: ${money(toCents(r.subtotal))}`,
-      r.tipo === "delivery" && `🛵 Delivery: ${money(toCents(r.costo_delivery))}`,
+      r.tipo === "delivery" ? `Delivery: ${money(toCents(r.costo_delivery))}` : null,
       `*TOTAL: ${money(toCents(r.total))}*`, "",
-      `🧾 Tipo: ${r.tipo === "delivery" ? "Delivery" : "Recojo en local"}`,
-      `💳 Pago: ${r.pago}`,
-      `👤 Nombre: ${r.nombre}`,
-      `📞 Celular: ${r.telefono}`,
-      r.tipo === "delivery" && r.direccion && `📍 Dirección: ${r.direccion}`,
-      r.nota && `📝 Nota: ${r.nota}`,
-      codigo ? "" : null, codigo ? `🔎 Seguimiento: ${trackUrl(codigo)}` : null
+      `Tipo: ${r.tipo === "delivery" ? "Delivery" : "Recojo en local"}`,
+      `Pago: ${r.pago}`,
+      `Nombre: ${r.nombre}`,
+      `Celular: ${r.telefono}`,
+      r.tipo === "delivery" && r.direccion ? `Dirección: ${r.direccion}` : null,
+      r.nota ? `Nota: ${r.nota}` : null,
+      codigo ? "" : null, codigo ? `Seguimiento: ${trackUrl(codigo)}` : null
     ].filter(x => typeof x === "string").join("\n").replace(/\n{3,}/g, "\n\n").trim();
   }
 
   const modal = $("#okModal");
-  function abrirModal({ titulo, codigo, totalTxt, wspMsg, track }) {
+  function abrirModal({ icon, titulo, codigo, totalTxt, wspMsg, track }) {
+    $("#okIcon").innerHTML = ICON(icon);
     $("#okTitle").textContent = titulo;
     $("#okCode").textContent = codigo || "";
     $("#okCode").hidden = !codigo;
-    modal.querySelector(".muted").hidden = !codigo;
+    $("#okCodeLbl").hidden = !codigo;
     $("#okTotal").textContent = totalTxt || "";
-    $("#okWsp").href = wspLink(wspMsg);
+    $("#okWsp").hidden = !negocio.whatsapp;
+    $("#okWsp").href = wspLink(wspMsg, negocio.whatsapp);
     $("#okTrack").hidden = !track;
     if (track) $("#okTrack").href = track;
     modal.hidden = false;
     document.body.classList.add("no-scroll");
-    setTimeout(() => $("#okWsp").focus(), 50);
+    setTimeout(() => (negocio.whatsapp ? $("#okWsp") : $("#okClose")).focus(), 50);
   }
-  function cerrarModal() {
-    modal.hidden = true;
-    document.body.classList.remove("no-scroll");
-  }
+  function cerrarModal() { modal.hidden = true; document.body.classList.remove("no-scroll"); }
   $("#okClose").addEventListener("click", cerrarModal);
   modal.addEventListener("click", e => { if (e.target === modal) cerrarModal(); });
 
   function marcarCampo(campo) {
-    const map = { nombre: "#cliNombre", telefono: "#cliTelefono", direccion: "#cliDireccion", pago: "#cliPago", nota: "#cliNota" };
+    const map = { nombre: "#cliNombre", telefono: "#cliTelefono", direccion: "#cliDireccion", nota: "#cliNota", pago: "#payOpts" };
     const el = map[campo] && $(map[campo]);
-    if (el) { el.classList.add("invalid"); el.focus(); }
+    if (el) { el.classList.add("invalid"); (el.matches("input,textarea") ? el : $("input", el))?.focus(); }
   }
-  $$("#orderForm .field").forEach(f => f.addEventListener("input", () => f.classList.remove("invalid")));
+  $("#orderForm").addEventListener("input", e => { e.target.closest(".field, .pay-opts")?.classList.remove("invalid"); });
+  $("#payOpts").addEventListener("change", () => $("#payOpts").classList.remove("invalid"));
 
   $("#orderForm").addEventListener("submit", async e => {
     e.preventDefault();
-    if (enviando) return;
-    if (!ajustes.tienda_abierta) { toast("🔒 No estamos recibiendo pedidos ahora"); return; }
+    if (enviando || !listo) return;
+    if (!negocio.tienda_abierta) { toast("No estamos recibiendo pedidos ahora", 2400, "lock"); return; }
     const quitados = sanearCarrito();
-    if (quitados.length) { render(); renderCart(); toast(`😕 Agotado: ${quitados.join(", ")}`, 3500); return; }
-    const { items } = totals();
-    if (!items) return;
+    if (quitados.length) { render(); renderCart(); toast(`Agotado: ${quitados.join(", ")}`, 3500, "warning"); return; }
+    if (!totals().items) return;
 
     const v = validarCliente({
       tipo: tipoActual(), nombre: $("#cliNombre").value, telefono: $("#cliTelefono").value,
-      direccion: $("#cliDireccion").value, nota: $("#cliNota").value, pago: $("#cliPago").value
-    });
-    if (!v.ok) { toast(v.error, 3000); marcarCampo(v.campo); return; }
+      direccion: $("#cliDireccion").value, nota: $("#cliNota").value, pago: $('input[name="pago"]:checked')?.value
+    }, negocio);
+    if (!v.ok) { toast(v.error, 3000, "warning"); marcarCampo(v.campo); return; }
 
     const lista = Object.entries(cart).map(([id, qty]) => ({ id: Number(id), qty }));
     try { localStorage.setItem(CLIENTE_KEY, JSON.stringify({ nombre: v.datos.nombre, telefono: v.datos.telefono, direccion: v.datos.direccion, pago: v.datos.pago })); } catch {}
 
     enviando = true; renderCart();
     try {
-      const r = await Store.crearPedido(lista, v.datos);
+      const r = await Store.crearPedido(SLUG, lista, v.datos);
       if (!r || !CODIGO_RE.test(r.codigo)) throw new Store.AppError("RESPUESTA");
       guardarMiPedido(r.codigo);
       cart = {}; saveCart();
       $("#cliNota").value = "";
       render(); renderCart(); closeCart();
       abrirModal({
-        titulo: "¡Pedido recibido!",
-        codigo: r.codigo,
+        icon: "check-circle", titulo: "¡Pedido recibido!", codigo: r.codigo,
         totalTxt: `Total ${money(toCents(r.total))} · ${r.tipo === "delivery" ? "Delivery" : "Recojo en local"}`,
-        wspMsg: mensajeWhatsApp(r, r.codigo),
-        track: trackUrl(r.codigo)
+        wspMsg: mensajeWhatsApp(r, r.codigo), track: trackUrl(r.codigo)
       });
     } catch (err) {
       const code = String(err?.code || err?.message || "");
       if (code.startsWith("AGOTADO:") || code.includes("PRODUCTO_NO_EXISTE")) {
-        toast(mensajeError(err), 4000);
-        await cargarCatalogo();               // refresca stock real
+        toast(mensajeError(err), 4000, "warning");
+        await cargar(true);
       } else if (code === "RED" || code === "RESPUESTA" || code.startsWith("HTTP_5")) {
-        // Plan B: el servidor no responde → el pedido se puede enviar igual por WhatsApp
         const { sub, envio, total } = totals();
         const r = {
-          items: Object.entries(cart).map(([id, qty]) => ({ p: byId(id), qty }))
-            .filter(x => x.p && x.p.disponible).map(({ p, qty }) => ({ nombre: p.nombre, precio: p.precio, qty })),
+          items: Object.entries(cart).map(([id, qty]) => ({ p: byId(id), qty })).filter(x => x.p && x.p.disponible)
+            .map(({ p, qty }) => ({ nombre: p.nombre, precio: p.precio, qty })),
           subtotal: sub / 100, costo_delivery: envio / 100, total: total / 100, ...v.datos
         };
         closeCart();
         abrirModal({
-          titulo: "Sin conexión con el sistema",
-          totalTxt: "No pudimos registrar tu pedido en línea. Envíalo por WhatsApp y te atendemos igual.",
-          wspMsg: mensajeWhatsApp(r, ""),
-          track: ""
+          icon: "warning", titulo: "Sin conexión con el sistema",
+          totalTxt: negocio.whatsapp ? "No pudimos registrar tu pedido en línea. Envíalo por WhatsApp y te atendemos igual."
+                                     : "No pudimos registrar tu pedido. Revisa tu conexión e intenta de nuevo.",
+          wspMsg: mensajeWhatsApp(r, ""), track: ""
         });
+      } else if (code.includes("TIENDA_CERRADA") || code.includes("NEGOCIO_SUSPENDIDO")) {
+        toast(mensajeError(err), 4000, "lock");
+        await cargar(true);
       } else {
-        toast(mensajeError(err), 4000);
+        toast(mensajeError(err), 4000, "warning");
       }
     } finally {
       enviando = false; renderCart();
     }
   });
 
-  /* ---------- Carga de la carta (Supabase o demo) ---------- */
+  /* ---------- Carga (caché primero → versión → descarga solo si cambió) ---------- */
+  function aplicarCarta(data) {
+    negocio = U.cleanNegocio(data.negocio);
+    categorias = (Array.isArray(data.categorias) ? data.categorias : [])
+      .filter(c => Number.isSafeInteger(Number(c.id)))
+      .map(c => ({ id: Number(c.id), nombre: String(c.nombre || "").slice(0, 40), icono: U.ICONO_RE.test(c.icono) ? c.icono : "plato" }));
+    const catIds = new Set(categorias.map(c => c.id));
+    productos = (Array.isArray(data.productos) ? data.productos : []).map(U.cleanProduct).filter(p => p && catIds.has(p.cat));
+    listo = true;
+    $("#stateScreen").hidden = true;
+    $("#site").hidden = false;
+    document.body.classList.remove("is-loading");
+    pintarNegocio(); pintarHero(); pintarTabs(); render();
+    const quitados = sanearCarrito();
+    if (quitados.length) toast(`Se agotó: ${quitados.join(", ")}. Lo quitamos de tu pedido.`, 4000, "warning");
+    renderCart();
+  }
+
   let cargando = null;
-  async function cargarCatalogo() {
+  function cargar(forzar = false) {
     if (cargando) return cargando;
     cargando = (async () => {
       try {
-        const c = await Store.catalogo();
-        if (c.productos.length) productos = c.productos;
-        ajustes = c.ajustes;
-        cargado = true;
-        $("#loadError").hidden = true;
-        const quitados = sanearCarrito();
-        if (quitados.length) toast(`😕 Se agotó: ${quitados.join(", ")}. Lo quitamos de tu pedido.`, 4000);
+        const data = await Store.carta(SLUG, { forzar });
+        if (data === null) { pantalla("search", "Carta no encontrada", "Revisa el enlace que te compartieron.", false); return; }
+        if (data.suspendido) { pantalla("lock", data.nombre || "Carta no disponible", "Esta carta no está disponible por ahora.", false); return; }
+        aplicarCarta(data);
       } catch {
-        // Si falla, se sigue mostrando la última carta conocida
-        $("#loadError").hidden = !!cargado;
-        if (!cargado) { cargado = true; ajustes = { ...ajustes }; }
-      } finally {
-        cargando = null;
-        pintarBanner(); pintarHero(); render(); renderCart();
-      }
+        if (!listo) pantalla("warning", "Sin conexión", "No pudimos cargar la carta. Revisa tu internet.", true);
+      } finally { cargando = null; }
     })();
     return cargando;
   }
-  $("#retryLoad").addEventListener("click", cargarCatalogo);
 
-  // Refresca stock periódicamente y al volver a la pestaña
-  setInterval(() => { if (!document.hidden && !enviando) cargarCatalogo(); }, REFRESH_MS);
-  document.addEventListener("visibilitychange", () => { if (!document.hidden && !enviando) cargarCatalogo(); });
-  // Modo demo: si el admin cambia algo en otra pestaña, se refleja al instante
-  addEventListener("storage", e => { if (Store.demoKeys.includes(e.key)) cargarCatalogo(); });
+  setInterval(() => { if (!document.hidden && !enviando) cargar(); }, REFRESH_MS);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden && !enviando && listo) cargar(); });
 
   /* ---------- Nav + reveal ---------- */
   const nav = $("#nav");
@@ -414,17 +492,16 @@
     $$(".reveal").forEach((el, i) => { el.style.transitionDelay = `${(i % 6) * 80}ms`; io.observe(el); });
   } else $$(".reveal").forEach(el => el.classList.add("in"));
 
-  /* ---------- Partículas de brasa ---------- */
+  /* ---------- Partículas de brasa (se pausan con la pestaña oculta) ---------- */
   const cv = $("#embers"), ctx = cv.getContext && cv.getContext("2d");
-  const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
-  if (ctx && !reduce) {
+  if (ctx && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
     let W, H, parts = [];
     const resize = () => { W = cv.width = innerWidth; H = cv.height = innerHeight; };
     const spawn = () => ({ x: Math.random() * W, y: H + 10, r: Math.random() * 2.2 + .6, vy: Math.random() * .8 + .3,
       vx: (Math.random() - .5) * .4, life: 1, hue: 20 + Math.random() * 30 });
     const tick = () => {
       ctx.clearRect(0, 0, W, H);
-      if (parts.length < 45) parts.push(spawn());
+      if (parts.length < 40) parts.push(spawn());
       for (const p of parts) {
         p.y -= p.vy; p.x += p.vx + Math.sin(p.y / 40) * .2; p.life -= .0025;
         ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
@@ -437,9 +514,9 @@
     resize(); addEventListener("resize", resize); tick();
   }
 
-  /* ---------- Inicio ---------- */
-  $("#cliDireccion").hidden = tipoActual() !== "delivery";
+  /* ---------- Inicio: pinta la caché al instante y luego verifica ---------- */
   pintarTrackChip();
-  pintarBanner(); pintarHero(); render(); renderCart();
-  cargarCatalogo();
+  const cache = Store.cartaCache(SLUG);
+  if (cache && !cache.suspendido) aplicarCarta(cache);
+  cargar();
 })();
