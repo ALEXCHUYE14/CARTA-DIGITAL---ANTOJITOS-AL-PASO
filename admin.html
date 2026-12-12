@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Panel Admin · Antojitos al Paso</title>
+  <meta name="robots" content="noindex, nofollow" />
+  <meta name="referrer" content="no-referrer" />
+  <meta name="theme-color" content="#0d0a08" />
+  <link rel="icon" type="image/png" href="img/favicon.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Poppins:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="css/styles.css" />
+</head>
+<body class="page-admin">
+
+  <!-- LOGIN -->
+  <main class="login" id="loginView" hidden>
+    <form class="login-card" id="loginForm" novalidate>
+      <img src="img/logo.webp" alt="Antojitos al Paso" class="login-logo" width="499" height="284" />
+      <h1>Panel <span>Admin</span></h1>
+      <input class="field" id="loginEmail" type="email" placeholder="Correo" autocomplete="username" maxlength="120" required />
+      <input class="field" id="loginPass" type="password" placeholder="Contraseña" autocomplete="current-password" maxlength="128" required />
+      <button class="btn btn-primary" id="loginBtn" type="submit">Ingresar</button>
+      <p class="muted small" id="loginMsg" role="alert"></p>
+      <a href="index.html" class="link-btn">← Volver a la carta</a>
+    </form>
+  </main>
+
+  <!-- PANEL -->
+  <div id="appView" hidden>
+    <header class="admin-top">
+      <img src="img/logo.webp" alt="Antojitos al Paso" class="brand-logo" width="499" height="284" />
+      <nav class="admin-tabs" role="tablist" aria-label="Secciones del panel">
+        <button class="tab active" type="button" role="tab" data-view="pedidos" aria-selected="true">🧾 Pedidos <span class="pill" id="pillActivos" hidden>0</span></button>
+        <button class="tab" type="button" role="tab" data-view="carta" aria-selected="false">🍗 Carta y stock</button>
+        <button class="tab" type="button" role="tab" data-view="ajustes" aria-selected="false">⚙️ Ajustes</button>
+      </nav>
+      <div class="admin-user">
+        <span class="muted small" id="userEmail"></span>
+        <button class="btn btn-ghost btn-sm" id="logoutBtn" type="button">Salir</button>
+      </div>
+    </header>
+
+    <div class="store-banner demo" id="demoBanner" hidden>🧪 MODO DEMO: los cambios solo se guardan en este navegador. Configura Supabase en js/config.js para producción.</div>
+
+    <!-- PEDIDOS -->
+    <section class="admin-view" id="view-pedidos">
+      <div class="kpis">
+        <div class="kpi"><span>Pedidos hoy</span><b id="kpiPedidos">0</b></div>
+        <div class="kpi"><span>Ventas hoy</span><b id="kpiVentas">S/ 0.00</b></div>
+        <div class="kpi"><span>Delivery hoy</span><b id="kpiDelivery">S/ 0.00</b></div>
+        <div class="kpi"><span>Activos</span><b id="kpiActivos">0</b></div>
+      </div>
+      <div class="admin-bar">
+        <div class="tabs" id="orderFilters">
+          <button class="tab active" type="button" data-f="activos">Activos</button>
+          <button class="tab" type="button" data-f="entregado">Entregados</button>
+          <button class="tab" type="button" data-f="cancelado">Cancelados</button>
+          <button class="tab" type="button" data-f="todos">Todos</button>
+        </div>
+        <div class="admin-bar-right">
+          <select class="field field-sm" id="rango" aria-label="Rango de fechas">
+            <option value="hoy">Hoy</option>
+            <option value="7">Últimos 7 días</option>
+          </select>
+          <label class="switch-row"><input type="checkbox" id="sonido" checked /> 🔔 Sonido</label>
+          <span class="muted small" id="syncInfo"></span>
+        </div>
+      </div>
+      <div class="orders" id="orders"></div>
+      <p class="empty" id="ordersEmpty" hidden>No hay pedidos en esta vista.</p>
+    </section>
+
+    <!-- CARTA -->
+    <section class="admin-view" id="view-carta" hidden>
+      <p class="muted small">Activa o desactiva los platos según tu stock. Los cambios se ven en la carta al instante (los clientes se actualizan cada minuto).</p>
+      <div class="admin-products" id="adminProducts"></div>
+    </section>
+
+    <!-- AJUSTES -->
+    <section class="admin-view" id="view-ajustes" hidden>
+      <form class="settings" id="settingsForm" novalidate>
+        <label class="setting">
+          <span><b>Tienda abierta</b><small class="muted">Si la apagas, nadie puede hacer pedidos en línea.</small></span>
+          <input type="checkbox" class="toggle" id="setAbierta" />
+        </label>
+        <label class="setting">
+          <span><b>Costo de delivery (S/)</b><small class="muted">Se suma a los pedidos con delivery.</small></span>
+          <input class="field field-sm" id="setDelivery" type="number" min="0" max="100" step="0.10" inputmode="decimal" />
+        </label>
+        <label class="setting col">
+          <span><b>Aviso en la carta</b><small class="muted">Ej: "Hoy 2x1 en salchipapas" (máx. 200). Déjalo vacío para ocultarlo.</small></span>
+          <input class="field" id="setMensaje" maxlength="200" />
+        </label>
+        <button class="btn btn-primary" id="saveSettings" type="submit">Guardar ajustes</button>
+      </form>
+    </section>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script src="js/config.js"></script>
+  <script src="js/data.js"></script>
+  <script src="js/common.js"></script>
+  <script src="js/store.js"></script>
+  <script src="js/admin.js"></script>
+</body>
+</html>

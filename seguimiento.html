@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Seguimiento de pedido · Antojitos al Paso</title>
+  <meta name="robots" content="noindex" />
+  <meta name="referrer" content="no-referrer" />
+  <meta name="theme-color" content="#0d0a08" />
+  <link rel="icon" type="image/png" href="img/favicon.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Poppins:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="css/styles.css" />
+</head>
+<body class="page-track">
+  <header class="nav scrolled">
+    <a href="index.html" class="brand" aria-label="Volver a la carta">
+      <img src="img/logo.webp" alt="Antojitos al Paso" class="brand-logo" width="499" height="284" />
+    </a>
+    <a href="index.html#carta" class="btn btn-ghost btn-sm">← Carta</a>
+  </header>
+
+  <main class="track-wrap">
+    <!-- Buscar por código -->
+    <form class="track-search" id="trackForm" novalidate>
+      <h1>Sigue tu <span>pedido</span></h1>
+      <p class="muted">Ingresa el código de 10 caracteres que recibiste al pedir.</p>
+      <div class="track-input">
+        <input class="field" id="codeInput" maxlength="12" placeholder="Ej: 3FA9C21B7D" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="Código de pedido" />
+        <button class="btn btn-primary" type="submit">Buscar</button>
+      </div>
+      <div class="my-orders" id="myOrders"></div>
+    </form>
+
+    <!-- Resultado -->
+    <section class="track-card" id="trackCard" hidden aria-live="polite">
+      <div class="track-head">
+        <div>
+          <p class="kicker">Pedido <span id="tCode"></span></p>
+          <h2 id="tEstado"></h2>
+          <p class="muted small" id="tSub"></p>
+        </div>
+        <div class="track-icon" id="tIcon" aria-hidden="true"></div>
+      </div>
+
+      <div class="road" id="road" hidden aria-hidden="true">
+        <span class="road-start">🏪</span>
+        <div class="road-line"><span class="road-bike">🛵</span></div>
+        <span class="road-end">🏠</span>
+      </div>
+
+      <div class="rider" id="rider" hidden>
+        <div class="rider-avatar">🧑‍🦱</div>
+        <div class="rider-info"><span class="muted small">Tu repartidor</span><b id="riderName"></b></div>
+        <a class="btn btn-wsp btn-sm" id="riderCall" hidden>📞 Llamar</a>
+      </div>
+
+      <ol class="timeline" id="timeline"></ol>
+
+      <div class="track-items" id="tItems"></div>
+
+      <div class="track-actions">
+        <a class="btn btn-ghost btn-sm" id="tWsp" target="_blank" rel="noopener noreferrer">📲 Consultar por WhatsApp</a>
+        <span class="muted small" id="tUpdated"></span>
+      </div>
+    </section>
+
+    <p class="empty" id="trackMsg" hidden></p>
+  </main>
+
+  <footer class="footer">
+    <p class="credit">Desarrollado por <b>MAFC SOFTWARE EIRL</b></p>
+  </footer>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script src="js/config.js"></script>
+  <script src="js/data.js"></script>
+  <script src="js/common.js"></script>
+  <script src="js/store.js"></script>
+  <script src="js/track.js"></script>
+</body>
+</html>
