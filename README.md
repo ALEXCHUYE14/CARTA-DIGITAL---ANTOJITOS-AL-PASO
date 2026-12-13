@@ -13,6 +13,21 @@ de pedidos con seguimiento del repartidor, y tú controlas todo desde el panel d
 
 Sin frameworks ni compilación: HTML + CSS + JS. Iconos SVG propios (`js/icons.js`).
 
+### Funciones para vender
+
+- **Extras y variantes por plato**: grupos como "Tamaño" (obligatorio, elige 1) o "Cremas"
+  (opcional, hasta 3), cada opción con su precio. El cliente elige en la ficha del plato
+  y puede dejar una nota ("sin cebolla"). El servidor valida todo y calcula el precio.
+- **Horario de atención automático** (hora de Perú): turnos partidos y turnos que pasan
+  la medianoche. Fuera de hora la carta muestra "Cerrado · abrimos hoy a las 6:00 p. m.".
+  Las categorías pueden tener franja propia (ej.: Desayunos 07:00–11:00).
+- **Comandas impresas** en ticketera térmica de 58/80 mm o A4, a mano o al confirmar.
+- **QR de la carta con el logo** al centro y **cartel listo para imprimir** (A6), sin
+  servicios externos (`js/qr.js`).
+- **Anti pedidos de broma**: límites por celular y por conexión, tope de pedidos sin
+  atender y números bloqueados por el propio negocio.
+- Sonido al agregar y efecto del plato volando al carrito (desactivables).
+
 ---
 
 ## 1. Base de datos (una sola vez)
@@ -61,7 +76,12 @@ Los enlaces cortos `/slug` funcionan gracias a `404.html`.
 - Cada negocio solo ve y edita lo suyo (RLS por `negocio_id`), incluidas sus fotos
   (carpeta propia en Storage).
 - Un negocio no puede cambiar su slug, activarse, ni darse permisos.
-- Anti-spam: máx. 3 pedidos por celular cada 10 min por negocio.
+- Anti-spam: máx. 3 pedidos por celular cada 10 min por negocio; máx. 6 cada 10 min y
+  15 por hora desde la misma conexión (se guarda solo una huella cifrada de la IP, nunca
+  la IP, y se borra en 1 día); máx. 30 pedidos sin atender por negocio; números
+  bloqueados por el negocio (el cliente ve un mensaje genérico).
+- Extras, horarios y franjas se validan en el servidor: el navegador no puede inventar
+  opciones, precios ni pedir fuera de hora.
 - El seguimiento nunca muestra el teléfono ni la dirección del cliente.
 - CSP estricta, sin scripts inline, todo texto escapado.
 
@@ -77,10 +97,14 @@ Los enlaces cortos `/slug` funcionan gracias a `404.html`.
 
 ## Pruebas realizadas
 
-- 71 pruebas de SQL (PostgreSQL real): instalación nueva, re-ejecución, migración v1 → v2,
-  aislamiento entre negocios, Storage, límites, suspensión y vencimiento.
-- 44 pruebas en navegador (Chrome): carta, carrito, pedido, delivery, panel, foto,
-  plataforma, alta de negocio, enlace corto, intento de acceso a otro negocio, móvil.
+- 124 pruebas de SQL (PostgreSQL real): instalación nueva, re-ejecución, migración v1 → v2,
+  aislamiento entre negocios, Storage, límites, suspensión, vencimiento, anti-spam,
+  números bloqueados, extras y variantes (precios, reglas, manipulación) y horarios
+  (turnos partidos, medianoche, franjas por categoría).
+- 79 pruebas en navegador (Chrome): carta, carrito, pedido, delivery, panel, foto,
+  plataforma, alta de negocio, enlace corto, intento de acceso a otro negocio, móvil,
+  bloqueo de números, ficha del plato con opciones, horario, comanda impresa y QR
+  (leído con un lector independiente, también con el logo al centro).
 
 ## Aviso de marca
 

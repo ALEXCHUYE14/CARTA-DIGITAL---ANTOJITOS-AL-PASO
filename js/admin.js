@@ -19,6 +19,9 @@
   let conocidos = null;
   let filtro = "activos";
   let pollTimer = null;
+  let bloqueados = null;
+  /** "+51 987 654 321" → "987654321" (deja el resto tal cual para que la validación lo rechace). */
+  const soloCelular = v => String(v || "").replace(/\D/g, "").replace(/^51(?=9\d{8}$)/, "");   // se carga solo al abrir "Negocio" (ahorra transferencia)
   let renderPendiente = false;
   const ocupados = new Set();
 
@@ -69,7 +72,7 @@
     negId = id;
     try { localStorage.setItem("cd_neg_sel", id); } catch {}
     $("#negSelect").value = id;
-    pedidos = []; conocidos = null; ultimoAct = "";
+    pedidos = []; conocidos = null; ultimoAct = ""; bloqueados = null;
     $("#orders").innerHTML = "";
     try {
       [neg, cats, prods] = await Promise.all([A.negocio(id), A.categorias(id), A.productos(id)]);
@@ -124,6 +127,7 @@
     const b = e.target.closest("[data-view]"); if (!b) return;
     $$(".admin-tabs .tab").forEach(t => { t.classList.toggle("active", t === b); t.setAttribute("aria-selected", t === b); });
     $$(".admin-view").forEach(v => { v.hidden = v.id !== `view-${b.dataset.view}`; });
+    if (b.dataset.view === "negocio" && bloqueados === null) cargarBloqueados();
   });
   $("#orderFilters").addEventListener("click", e => {
     const b = e.target.closest("[data-f]"); if (!b) return;
@@ -238,8 +242,11 @@
     const esDel = p.tipo === "delivery";
     const ocu = ocupados.has(p.id) ? "disabled" : "";
     const tel = String(p.telefono || "").replace(/\D/g, "");
-    const items = (Array.isArray(p.items) ? p.items : []).map(it =>
-      `<li><b>${esc(it.qty)}×</b> ${esc(it.nombre)} <span>${money(toCents(it.precio) * Number(it.qty || 0))}</span></li>`).join("");
+    const items = (Array.isArray(p.items) ? p.items : []).map(it => {
+      const ops = Array.isArray(it.opciones) ? it.opciones.filter(o => typeof o === "string") : [];
+      const det = [...ops.map(o => esc(o)), ...(typeof it.nota === "string" && it.nota ? [`<i>${ICON("note")} ${esc(it.nota)}</i>`] : [])];
+      return `<li><b>${esc(it.qty)}×</b> ${esc(it.nombre)} <span>${money(toCents(it.precio) * Number(it.qty || 0))}</span>${det.length ? `<small class="it-det">${det.join("<br>")}</small>` : ""}</li>`;
+    }).join("");
     const track = new URL(`seguimiento.html?c=${encodeURIComponent(p.codigo)}`, location.href).href;
     const msg = `Hola ${p.nombre}, te escribimos de ${neg?.nombre || ""} por tu pedido #${p.codigo}. Síguelo aquí: ${track}`;
     const mapa = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent([p.direccion, neg?.ciudad].filter(Boolean).join(", "))}`;
@@ -268,9 +275,10 @@
       ${esDel && !final ? `
       <div class="rider-form">
         <input class="field field-sm" data-rider="nombre" maxlength="60" placeholder="Repartidor" value="${esc(p.repartidor_nombre || "")}" aria-label="Nombre del repartidor">
-        <input class="field field-sm" data-rider="telefono" maxlength="9" inputmode="numeric" placeholder="Celular" value="${esc(p.repartidor_telefono || "")}" aria-label="Celular del repartidor">
+        <input class="field field-sm" data-rider="telefono" maxlength="16" inputmode="numeric" placeholder="Celular" value="${esc(p.repartidor_telefono || "")}" aria-label="Celular del repartidor">
         <button class="btn btn-ghost btn-sm" type="button" data-accion="rider" ${ocu}>Guardar</button>
       </div>` : esDel && p.repartidor_nombre ? `<p class="muted small icon-line">${ICON("moto")} Repartidor: ${esc(p.repartidor_nombre)}</p>` : ""}
+      <button class="link-btn print-btn" type="button" data-accion="imprimir">${ICON("printer")} Imprimir comanda</button>
       ${!final ? `
       <div class="order-actions">
         ${sig ? `<button class="btn btn-primary btn-sm" type="button" data-accion="estado" data-estado="${esc(sig)}" ${ocu}>${ICON(textoBoton[sig][0])} ${esc(textoBoton[sig][1])}</button>` : ""}
@@ -302,6 +310,7 @@
       if (i >= 0 && r) pedidos[i] = { ...pedidos[i], ...r };
       if (r?.actualizado && Date.parse(r.actualizado) > Date.parse(ultimoAct || 0)) ultimoAct = r.actualizado;
       if (okMsg) toast(okMsg, 2200, okIcon);
+      if (patch.estado === "confirmado" && Impresion.auto()) { const act = pedidos.find(p => p.id === id); if (act) imprimir(act); }
     } catch (e) { manejarError(e); }
     finally { ocupados.delete(id); renderPedidos(true); }
   }
@@ -313,14 +322,21 @@
     const p = pedidos.find(x => x.id === id);
     if (!p) return;
     const accion = b.dataset.accion;
+    if (accion === "imprimir") { imprimir(p); return; }
     if (accion === "cancelar") {
-      if (confirm(`¿Cancelar el pedido #${p.codigo} de ${p.nombre}?`)) actualizarPedido(id, { estado: "cancelado" }, "Pedido cancelado", "x-circle");
+      if (!confirm(`¿Cancelar el pedido #${p.codigo} de ${p.nombre}?`)) return;
+      actualizarPedido(id, { estado: "cancelado" }, "Pedido cancelado", "x-circle");
+      const tel = String(p.telefono || "");
+      if (/^9\d{8}$/.test(tel) && !(bloqueados || []).some(b => b.telefono === tel) &&
+          confirm(`¿Fue un pedido de broma? Pulsa Aceptar para BLOQUEAR el número ${tel} (no podrá volver a pedir). Puedes desbloquearlo en Negocio.`)) {
+        bloquearTel(tel);
+      }
       return;
     }
     if (accion === "rider" || (accion === "estado" && b.dataset.estado === "en_camino")) {
       if (accion === "estado" && siguiente(p) !== "en_camino") return;
       const nombre = ($('[data-rider="nombre"]', card)?.value || "").replace(/\s+/g, " ").trim();
-      const tel = ($('[data-rider="telefono"]', card)?.value || "").replace(/\D/g, "");
+      const tel = soloCelular($('[data-rider="telefono"]', card)?.value);
       if (nombre.length < 2 || nombre.length > 60) { toast("Escribe el nombre del repartidor", 2400, "warning"); $('[data-rider="nombre"]', card)?.focus(); return; }
       if (tel && !/^9\d{8}$/.test(tel)) { toast("Celular del repartidor inválido (9 dígitos)", 2400, "warning"); $('[data-rider="telefono"]', card)?.focus(); return; }
       const patch = { repartidor_nombre: nombre, repartidor_telefono: tel };
@@ -351,6 +367,7 @@
         <button class="icon-pick-btn" type="button" data-cat-icono title="Cambiar icono">${ICON(c.icono)}</button>
         <input class="field field-sm" data-cat-nombre maxlength="40" value="${esc(c.nombre)}" aria-label="Nombre de la categoría">
         <span class="muted small">${prods.filter(p => p.categoria_id === c.id).length} platos</span>
+        <button class="btn btn-ghost btn-sm franja-btn ${c.hora_desde ? "on" : ""}" type="button" data-cat-franja title="Horario de esta categoría">${ICON("clock")} ${c.hora_desde ? `${esc(String(c.hora_desde).slice(0, 5))}–${esc(String(c.hora_hasta).slice(0, 5))}` : "Todo el día"}</button>
         <button class="icon-btn" type="button" data-cat-mover="-1" ${i === 0 ? "disabled" : ""} aria-label="Subir">${ICON("arrow-up")}</button>
         <button class="icon-btn" type="button" data-cat-mover="1" ${i === cats.length - 1 ? "disabled" : ""} aria-label="Bajar">${ICON("arrow-down")}</button>
         <button class="icon-btn danger" type="button" data-cat-borrar aria-label="Eliminar categoría">${ICON("trash")}</button>
@@ -410,7 +427,23 @@
     const row = e.target.closest("[data-cid]"); if (!row) return;
     const id = Number(row.dataset.cid);
     const c = cats.find(x => x.id === id); if (!c) return;
-    if (e.target.closest("[data-cat-icono]")) {
+    if (e.target.closest("[data-cat-franja]")) {
+      const actual = c.hora_desde ? `${String(c.hora_desde).slice(0, 5)}-${String(c.hora_hasta).slice(0, 5)}` : "";
+      const r = prompt(`Horario de "${c.nombre}" (ej.: 07:00-11:00).\nDéjalo vacío para venderla todo el día.`, actual);
+      if (r === null) return;
+      const t = r.replace(/\s+/g, "");
+      let patch;
+      if (!t) patch = { hora_desde: null, hora_hasta: null };
+      else {
+        const m = t.match(/^(\d{1,2}):?(\d{2})[-–a](\d{1,2}):?(\d{2})$/i);
+        const hh = (h, mi) => `${String(h).padStart(2, "0")}:${mi}`;
+        const a = m && hh(m[1], m[2]), b = m && hh(m[3], m[4]);
+        if (!m || !U.HHMM_RE.test(a) || !U.HHMM_RE.test(b) || a === b) { toast("Formato: 07:00-11:00 (24 horas)", 3000, "warning"); return; }
+        patch = { hora_desde: a, hora_hasta: b };
+      }
+      const res = await conGuardado(() => A.actualizarCategoria(id, patch), patch.hora_desde ? `${c.nombre}: ${patch.hora_desde}–${patch.hora_hasta}` : `${c.nombre}: todo el día`);
+      if (res) { Object.assign(c, res); renderCarta(); }
+    } else if (e.target.closest("[data-cat-icono]")) {
       const ic = await elegirIcono(c.icono);
       if (ic && ic !== c.icono) { const r = await conGuardado(() => A.actualizarCategoria(id, { icono: ic }), "Icono cambiado"); if (r) { Object.assign(c, r); renderCarta(); } }
     } else if (e.target.closest("[data-cat-borrar]")) {
@@ -512,6 +545,7 @@
     $("#pCat").value = String(p?.categoria_id || cats[0].id);
     $("#pTag").value = p?.tag || "";
     $("#pDisp").checked = p ? !!p.disponible : true;
+    pintarOpciones((U.cleanOpciones(p?.opciones) || []).map(g => ({ ...g, items: g.items.map(it => ({ nombre: it.nombre, precio: it.precio })) })));
     $("#pBorrar").hidden = !p;
     $("#pFile").value = "";
     marcarIcono(p?.icono || cats.find(c => c.id === Number($("#pCat").value))?.icono || "plato");
@@ -551,6 +585,8 @@
     if ($("#pPrecio").value === "" || !Number.isFinite(precio) || precio < 0 || precio > 9999) { toast("Precio inválido", 2400, "warning"); $("#pPrecio").focus(); return; }
     if (!cats.some(c => c.id === categoria_id)) { toast("Elige una categoría", 2400, "warning"); return; }
     if (descripcion.length > 300 || !(tag === "" || TAGS[tag])) return;
+    const opciones = opcionesParaGuardar();
+    if (!opciones) return;
 
     guardandoProd = true; $("#pGuardar").disabled = true;
     let subida = "";
@@ -558,7 +594,7 @@
       const anterior = editando?.img || "";
       let img = fotoQuitar ? "" : anterior;
       if (fotoPendiente) { subida = await A.subirImagen(negId, fotoPendiente, "plato"); img = subida; }
-      const datos = { nombre, descripcion, precio, categoria_id, tag, icono: iconoSel, img, disponible: $("#pDisp").checked };
+      const datos = { nombre, descripcion, precio, categoria_id, tag, icono: iconoSel, img, disponible: $("#pDisp").checked, opciones };
       if (editando) {
         const r = await A.actualizarProducto(editando.id, datos);
         Object.assign(editando, r);
@@ -575,6 +611,85 @@
       manejarError(err);
     } finally { guardandoProd = false; $("#pGuardar").disabled = false; }
   });
+
+  /* ---------- Extras y variantes ---------- */
+  const MAX_GRUPOS = 6, MAX_OPS = 12;
+  function pintarOpciones(grupos) {
+    $("#opGrupos").innerHTML = grupos.map((g, gi) => `
+      <div class="op-grupo" data-g="${gi}">
+        <div class="op-row">
+          <input class="field field-sm" data-f="nombre" maxlength="40" placeholder="Nombre del grupo (ej.: Tamaño)" value="${esc(g.nombre)}" aria-label="Nombre del grupo">
+          <button class="icon-btn" type="button" data-op="del-g" aria-label="Quitar grupo">${ICON("trash")}</button>
+        </div>
+        <div class="op-row op-reglas">
+          <label class="chk"><input type="checkbox" data-f="req" ${g.min > 0 ? "checked" : ""}> Obligatorio</label>
+          <label class="op-max">Puede elegir hasta <input class="field field-sm" type="number" data-f="max" min="1" max="${MAX_OPS}" value="${Number(g.max) || 1}" aria-label="Máximo a elegir"></label>
+        </div>
+        <div class="op-items">${g.items.map((it, ii) => `
+          <div class="op-item" data-i="${ii}">
+            <input class="field field-sm" data-f="inom" maxlength="40" placeholder="Opción (ej.: Familiar)" value="${esc(it.nombre)}" aria-label="Nombre de la opción">
+            <label class="op-precio"><span>+ S/</span><input class="field field-sm" type="number" data-f="iprecio" min="0" max="999" step="0.10" inputmode="decimal" value="${it.precio === "" || it.precio == null ? "" : esc(Number(it.precio).toFixed(2))}" placeholder="0.00" aria-label="Precio extra"></label>
+            <button class="icon-btn" type="button" data-op="del-i" aria-label="Quitar opción">${ICON("x")}</button>
+          </div>`).join("")}
+        </div>
+        ${g.items.length < MAX_OPS ? `<button class="link-btn" type="button" data-op="add-i">+ Agregar opción</button>` : ""}
+      </div>`).join("");
+    $("#opAddGrupo").hidden = grupos.length >= MAX_GRUPOS;
+  }
+  /** Lee lo que el dueño escribió (sin validar) para poder agregar/quitar filas sin perder nada. */
+  const leerOpciones = () => $$("#opGrupos .op-grupo").map(g => ({
+    nombre: $('[data-f="nombre"]', g).value,
+    min: $('[data-f="req"]', g).checked ? 1 : 0,
+    max: Number($('[data-f="max"]', g).value) || 1,
+    items: $$(".op-item", g).map(it => ({ nombre: $('[data-f="inom"]', it).value, precio: $('[data-f="iprecio"]', it).value }))
+  }));
+  $("#opAddGrupo").addEventListener("click", () => {
+    const gs = leerOpciones(); if (gs.length >= MAX_GRUPOS) return;
+    gs.push({ nombre: "", min: 0, max: 1, items: [{ nombre: "", precio: "" }, { nombre: "", precio: "" }] });
+    pintarOpciones(gs);
+    $(`#opGrupos [data-g="${gs.length - 1}"] [data-f="nombre"]`)?.focus();
+  });
+  $("#opGrupos").addEventListener("click", e => {
+    const b = e.target.closest("[data-op]"); if (!b) return;
+    const gs = leerOpciones();
+    const gi = Number(b.closest("[data-g]").dataset.g);
+    if (b.dataset.op === "del-g") {
+      if (gs[gi].items.some(it => it.nombre.trim()) && !confirm(`¿Quitar el grupo "${gs[gi].nombre.trim() || "sin nombre"}"?`)) return;
+      gs.splice(gi, 1);
+    } else if (b.dataset.op === "add-i" && gs[gi].items.length < MAX_OPS) {
+      gs[gi].items.push({ nombre: "", precio: "" });
+    } else if (b.dataset.op === "del-i") {
+      gs[gi].items.splice(Number(b.closest("[data-i]").dataset.i), 1);
+      if (!gs[gi].items.length) gs.splice(gi, 1);
+    } else return;
+    pintarOpciones(gs);
+    if (b.dataset.op === "add-i") { const its = $$(`#opGrupos [data-g="${gi}"] [data-f="inom"]`); its[its.length - 1]?.focus(); }
+  });
+  /** Valida y devuelve el JSON para el servidor, o null (con aviso) si algo falta. */
+  function opcionesParaGuardar() {
+    const out = [];
+    const marcar = (el, msg) => { toast(msg, 2800, "warning"); el?.focus(); return null; };
+    for (const [gi, g] of leerOpciones().entries()) {
+      const gEl = $(`#opGrupos [data-g="${gi}"]`);
+      const items = [];
+      for (const [ii, it] of g.items.entries()) {
+        const iEl = $$(".op-item", gEl)[ii];
+        const nombre = it.nombre.replace(/\s+/g, " ").trim();
+        if (!nombre && it.precio === "") continue;                         // fila vacía: se ignora
+        if (!nombre || nombre.length > 40) return marcar($('[data-f="inom"]', iEl), "Escribe el nombre de la opción");
+        const precio = it.precio === "" ? 0 : Math.round(Number(it.precio) * 100) / 100;
+        if (!Number.isFinite(precio) || precio < 0 || precio > 999) return marcar($('[data-f="iprecio"]', iEl), "Precio de opción inválido (0 a 999)");
+        items.push({ nombre, precio });
+      }
+      const nombre = g.nombre.replace(/\s+/g, " ").trim();
+      if (!items.length && !nombre) continue;                              // grupo vacío: se ignora
+      if (!nombre || nombre.length > 40) return marcar($('[data-f="nombre"]', gEl), "Escribe el nombre del grupo (ej.: Tamaño)");
+      if (!items.length) return marcar($('[data-f="inom"]', gEl), `Agrega al menos una opción en "${nombre}"`);
+      const max = Math.min(Math.max(1, Math.round(g.max)), items.length);
+      out.push({ nombre, min: Math.min(g.min, max), max, items });
+    }
+    return out;
+  }
 
   $("#pBorrar").addEventListener("click", async () => {
     if (!editando || !confirm(`¿Eliminar "${editando.nombre}" de la carta?`)) return;
@@ -621,8 +736,10 @@
   function llenarFormNegocio() {
     if (!neg) return;
     $("#shareUrl").textContent = enlaceCarta();
+    QRC.vista();
     $("#fAbierta").checked = !!neg.tienda_abierta;
     $("#fMensaje").value = neg.mensaje || "";
+    pintarHorarios(U.cleanHorarios(neg.horarios));
     $("#fNombre").value = neg.nombre || "";
     $("#fEslogan").value = neg.eslogan || "";
     $("#fWhatsapp").value = neg.whatsapp || "";
@@ -673,7 +790,7 @@
     e.preventDefault();
     if (guardandoNeg || !neg) return;
     const nombre = $("#fNombre").value.replace(/\s+/g, " ").trim();
-    const whatsapp = $("#fWhatsapp").value.replace(/\D/g, "");
+    const whatsapp = soloCelular($("#fWhatsapp").value);
     const costo = Number($("#fCosto").value);
     const metodos = $$("#fPagos input:checked").map(i => i.value).filter(m => PAGOS[m]);
     const del = $("#fDelivery").checked, rec = $("#fRecojo").checked;
@@ -682,6 +799,8 @@
     if (!Number.isFinite(costo) || costo < 0 || costo > 100) { toast("Costo de delivery inválido (0 a 100)", 2600, "warning"); $("#fCosto").focus(); return; }
     if (!del && !rec) { toast("Activa delivery o recojo (al menos uno)", 2600, "warning"); return; }
     if (!metodos.length) { toast("Elige al menos un método de pago", 2600, "warning"); return; }
+    const horarios = leerHorarios();
+    if (!horarios) return;
 
     guardandoNeg = true; $("#saveNeg").disabled = true;
     const subidas = [];
@@ -693,7 +812,7 @@
         color1: U.HEX_RE.test($("#fColor1").value) ? $("#fColor1").value : "#ffd400",
         color2: U.HEX_RE.test($("#fColor2").value) ? $("#fColor2").value : "#e3161b",
         costo_delivery: Math.round(costo * 100) / 100, delivery_activo: del, recojo_activo: rec,
-        metodos_pago: metodos, tienda_abierta: $("#fAbierta").checked, mensaje: $("#fMensaje").value.trim().slice(0, 200)
+        metodos_pago: metodos, tienda_abierta: $("#fAbierta").checked, mensaje: $("#fMensaje").value.trim().slice(0, 200), horarios
       };
       const viejas = [];
       for (const k of ["logo", "portada"]) {
@@ -710,6 +829,246 @@
       subidas.forEach(p => A.borrarImagen(p));
       manejarError(err);
     } finally { guardandoNeg = false; $("#saveNeg").disabled = false; }
+  });
+
+  /* =================== IMPRESIÓN DE COMANDAS =================== */
+  const Impresion = (() => {
+    const K = "cd_impresion_v1";
+    let cfg = { papel: "80", auto: false };
+    try { const c = JSON.parse(localStorage.getItem(K)); if (c && ["58", "80", "a4"].includes(c.papel)) cfg = { papel: c.papel, auto: c.auto === true }; } catch {}
+    const guardar = () => { try { localStorage.setItem(K, JSON.stringify(cfg)); } catch {} };
+    $("#fPapel").value = cfg.papel; $("#fAutoPrint").checked = cfg.auto;
+    $("#fPapel").addEventListener("change", e => { if (["58", "80", "a4"].includes(e.target.value)) { cfg.papel = e.target.value; guardar(); } });
+    $("#fAutoPrint").addEventListener("change", e => { cfg.auto = e.target.checked; guardar(); });
+    return { papel: () => cfg.papel, auto: () => cfg.auto };
+  })();
+  function imprimir(p) {
+    const esDel = p.tipo === "delivery";
+    const fila = (a, b, cls = "") => `<div class="tk-row ${cls}"><span>${a}</span><span>${b}</span></div>`;
+    const items = (Array.isArray(p.items) ? p.items : []).map(it => {
+      const ops = Array.isArray(it.opciones) ? it.opciones.filter(o => typeof o === "string") : [];
+      return `<div class="tk-item">${fila(`<b>${esc(it.qty)} x ${esc(it.nombre)}</b>`, money(toCents(it.precio) * Number(it.qty || 0)))}
+        ${ops.map(o => `<div class="tk-sub">+ ${esc(o)}</div>`).join("")}
+        ${typeof it.nota === "string" && it.nota ? `<div class="tk-sub tk-nota">» ${esc(it.nota)}</div>` : ""}</div>`;
+    }).join("");
+    const t = $("#ticket");
+    t.className = `ticket papel-${Impresion.papel()}`;
+    t.innerHTML = `
+      <div class="tk-c tk-neg">${esc(neg?.nombre || "")}</div>
+      <div class="tk-c">${esc(fmtFecha(p.creado))}</div>
+      <div class="tk-c tk-cod">#${esc(p.codigo)}</div>
+      <div class="tk-c tk-tipo">${esDel ? "DELIVERY" : "RECOJO EN LOCAL"}</div>
+      <hr>
+      <div><b>Cliente:</b> ${esc(p.nombre)}</div>
+      <div><b>Cel.:</b> ${esc(p.telefono)}</div>
+      ${esDel && p.direccion ? `<div><b>Dirección:</b> ${esc(p.direccion)}</div>` : ""}
+      ${esDel && p.repartidor_nombre ? `<div><b>Repartidor:</b> ${esc(p.repartidor_nombre)}</div>` : ""}
+      <hr>${items}<hr>
+      ${fila("Subtotal", money(toCents(p.subtotal)))}
+      ${esDel ? fila("Delivery", money(toCents(p.costo_delivery))) : ""}
+      ${fila("<b>TOTAL</b>", `<b>${money(toCents(p.total))}</b>`, "tk-total")}
+      <div>Pago: <b>${esc(p.pago)}</b></div>
+      ${p.nota ? `<hr><div class="tk-nota"><b>Nota:</b> ${esc(p.nota)}</div>` : ""}
+      <hr><div class="tk-c">¡Gracias por tu pedido!</div>`;
+    document.body.classList.add("imprimiendo");
+    const fin = () => { document.body.classList.remove("imprimiendo"); removeEventListener("afterprint", fin); };
+    addEventListener("afterprint", fin);
+    setTimeout(() => { try { window.print(); } catch {} setTimeout(fin, 1000); }, 30);
+  }
+
+  /* =================== CÓDIGO QR =================== */
+  const QRC = (() => {
+    let logoImg = null, logoDe = "";
+    function cargarLogo() {
+      const src = Store.mediaUrl(neg?.logo);
+      if (src === logoDe) return Promise.resolve(logoImg);
+      logoDe = src; logoImg = null;
+      if (!src) return Promise.resolve(null);
+      return new Promise(res => {
+        const i = new Image();
+        i.crossOrigin = "anonymous";            // sin esto el canvas no se podría descargar
+        i.onload = () => { logoImg = i; res(i); };
+        i.onerror = () => res(null);
+        i.src = src;
+      });
+    }
+    /** Dibuja el QR (con logo al centro) en un canvas cuadrado. */
+    function dibujarQR(ctx, x, y, lado, logo) {
+      const q = QR.matriz(enlaceCarta());
+      QR.dibujar(ctx, q, x, y, lado, { oscuro: "#111111", claro: "#ffffff" });
+      if (!logo) return;
+      const total = q.n + 8, mod = lado / total;
+      const L = Math.round(mod * Math.floor(q.n * 0.22)), cx = x + lado / 2, cy = y + lado / 2, pad = Math.round(mod * 0.8);
+      ctx.fillStyle = "#ffffff";
+      const r = Math.round(mod * 1.2), bx = cx - L / 2 - pad, by = cy - L / 2 - pad, bw = L + pad * 2;
+      ctx.beginPath(); ctx.moveTo(bx + r, by); ctx.arcTo(bx + bw, by, bx + bw, by + bw, r); ctx.arcTo(bx + bw, by + bw, bx, by + bw, r);
+      ctx.arcTo(bx, by + bw, bx, by, r); ctx.arcTo(bx, by, bx + bw, by, r); ctx.closePath(); ctx.fill();
+      const k = Math.min(L / logo.naturalWidth, L / logo.naturalHeight);
+      const w = logo.naturalWidth * k, h = logo.naturalHeight * k;
+      ctx.drawImage(logo, cx - w / 2, cy - h / 2, w, h);
+    }
+    async function vista() {
+      const c = $("#qrPrev"); if (!c || !neg) return;
+      try {
+        const logo = await cargarLogo();
+        const ctx = c.getContext("2d");
+        ctx.clearRect(0, 0, c.width, c.height);
+        dibujarQR(ctx, 0, 0, c.width, logo);
+      } catch (e) { manejarError(e); }
+    }
+    function descargar(canvas, nombre) {
+      canvas.toBlob(b => {
+        if (!b) { toast("No se pudo generar la imagen", 2600, "warning"); return; }
+        const url = URL.createObjectURL(b), a = document.createElement("a");
+        a.href = url; a.download = nombre; document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 4000);
+      }, "image/png");
+    }
+    const archivo = suf => `${(neg?.slug || "carta").replace(/[^a-z0-9-]/g, "")}-${suf}.png`;
+    async function png() {
+      const c = document.createElement("canvas"); c.width = c.height = 1200;
+      dibujarQR(c.getContext("2d"), 0, 0, 1200, await cargarLogo());
+      descargar(c, archivo("qr"));
+    }
+    /** Cartel A6 vertical (1240×1748 px, ~300 ppp): logo, nombre, llamada a la acción, QR y enlace. */
+    async function cartel() {
+      const logo = await cargarLogo();
+      try { await document.fonts?.ready; } catch {}
+      const W = 1240, H = 1748, c = document.createElement("canvas"); c.width = W; c.height = H;
+      const x = c.getContext("2d");
+      const c1 = U.HEX_RE.test(neg.color1) ? neg.color1 : "#ffd400", c2 = U.HEX_RE.test(neg.color2) ? neg.color2 : "#e3161b";
+      x.fillStyle = "#15110e"; x.fillRect(0, 0, W, H);
+      x.fillStyle = c2; x.fillRect(0, 0, W, 28); x.fillRect(0, H - 28, W, 28);
+      let y = 110;
+      if (logo) {
+        const k = Math.min(420 / logo.naturalWidth, 230 / logo.naturalHeight), w = logo.naturalWidth * k, h = logo.naturalHeight * k;
+        x.drawImage(logo, (W - w) / 2, y, w, h); y += h + 50;
+      }
+      x.textAlign = "center"; x.textBaseline = "alphabetic";
+      const ajustar = (txt, max, px, fam) => { let s = px; do { x.font = `${s}px ${fam}`; s -= 4; } while (x.measureText(txt).width > max && s > 20); };
+      x.fillStyle = "#f4ebdd"; ajustar(neg.nombre.toUpperCase(), W - 160, 110, "'Bebas Neue', Impact, sans-serif");
+      y += 90; x.fillText(neg.nombre.toUpperCase(), W / 2, y);
+      x.fillStyle = c1; ajustar("ESCANEA Y HAZ TU PEDIDO", W - 160, 64, "'Bebas Neue', Impact, sans-serif");
+      y += 90; x.fillText("ESCANEA Y HAZ TU PEDIDO", W / 2, y);
+      const lado = 760, qx = (W - lado) / 2, qy = y + 60;
+      x.fillStyle = "#ffffff"; x.fillRect(qx - 30, qy - 30, lado + 60, lado + 60);
+      dibujarQR(x, qx, qy, lado, logo);
+      y = qy + lado + 110;
+      x.fillStyle = "#f4ebdd"; ajustar(enlaceCarta().replace(/^https?:\/\//, ""), W - 160, 40, "Poppins, Arial, sans-serif");
+      x.fillText(enlaceCarta().replace(/^https?:\/\//, ""), W / 2, y);
+      const tipos = [neg.delivery_activo && "Delivery", neg.recojo_activo && "Recojo en local"].filter(Boolean).join("  ·  ");
+      x.fillStyle = "#b9ab98"; x.font = "36px Poppins, Arial, sans-serif"; x.fillText(tipos, W / 2, y + 70);
+      descargar(c, archivo("cartel"));
+    }
+    return { vista, png, cartel };
+  })();
+  $("#qrDescargar").addEventListener("click", () => QRC.png().catch(manejarError));
+  $("#qrCartel").addEventListener("click", () => QRC.cartel().catch(manejarError));
+
+  /* =================== HORARIO DE ATENCIÓN =================== */
+  const DIAS_CORTOS = ["", "Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"];
+  function pintarHorarios(h) {
+    const auto = Object.keys(h).length > 0;
+    $("#fHorAuto").checked = auto;
+    $("#fHorBox").hidden = !auto;
+    const t = (v, campo, d) => `<input class="field field-sm" type="time" data-h="${campo}" value="${esc(v || "")}" aria-label="${esc(U.DIAS[d])} ${campo}">`;
+    $("#fHorDias").innerHTML = [1, 2, 3, 4, 5, 6, 7].map(d => {
+      const r = h[d] || [], abierto = auto ? r.length > 0 : d <= 6;
+      const r1 = r[0] || (auto ? [] : ["11:00", "23:00"]), r2 = r[1] || [];
+      return `<div class="hor-dia ${abierto ? "" : "cerrado"}" data-dia="${d}">
+        <label class="chk"><input type="checkbox" data-h="on" ${abierto ? "checked" : ""}> ${DIAS_CORTOS[d]}</label>
+        <span class="hor-turno">${t(r1[0], "a1", d)}<span>–</span>${t(r1[1], "b1", d)}</span>
+        <span class="hor-turno t2">${t(r2[0], "a2", d)}<span>–</span>${t(r2[1], "b2", d)}</span>
+        <span class="hor-cerrado muted small">Cerrado</span>
+      </div>`;
+    }).join("");
+  }
+  $("#fHorAuto").addEventListener("change", e => {
+    $("#fHorBox").hidden = !e.target.checked;
+    if (e.target.checked && !$$('#fHorDias [data-h="a1"]').some(i => i.value)) pintarHorarios({ 1: [["11:00", "23:00"]], 2: [["11:00", "23:00"]], 3: [["11:00", "23:00"]], 4: [["11:00", "23:00"]], 5: [["11:00", "23:00"]], 6: [["11:00", "23:00"]] });
+  });
+  $("#fHorDias").addEventListener("change", e => {
+    if (e.target.matches('[data-h="on"]')) e.target.closest(".hor-dia").classList.toggle("cerrado", !e.target.checked);
+  });
+  $("#fHorCopiar").addEventListener("click", () => {
+    const lun = $('#fHorDias [data-dia="1"]');
+    $$("#fHorDias .hor-dia").forEach(f => {
+      if (f === lun) return;
+      for (const k of ["on", "a1", "b1", "a2", "b2"]) {
+        const o = $(`[data-h="${k}"]`, lun), dst = $(`[data-h="${k}"]`, f);
+        if (k === "on") dst.checked = o.checked; else dst.value = o.value;
+      }
+      f.classList.toggle("cerrado", !$('[data-h="on"]', f).checked);
+    });
+    toast("Horario copiado: revisa domingo", 2200, "copy");
+  });
+  /** {} si está apagado; el objeto validado; o null (con aviso) si hay un error. */
+  function leerHorarios() {
+    if (!$("#fHorAuto").checked) return {};
+    const out = {};
+    for (const f of $$("#fHorDias .hor-dia")) {
+      const d = f.dataset.dia, nom = U.DIAS[d];
+      if (!$('[data-h="on"]', f).checked) continue;
+      const v = k => $(`[data-h="${k}"]`, f).value.slice(0, 5);
+      const turnos = [];
+      for (const [a, b] of [["a1", "b1"], ["a2", "b2"]]) {
+        const x = v(a), y = v(b);
+        if (!x && !y && a === "a2") continue;
+        if (!U.HHMM_RE.test(x) || !U.HHMM_RE.test(y)) { toast(`Completa la hora de apertura y cierre del ${nom}`, 3000, "warning"); $(`[data-h="${x ? b : a}"]`, f).focus(); return null; }
+        if (x === y) { toast(`El ${nom}: la hora de apertura y cierre no pueden ser iguales`, 3000, "warning"); $(`[data-h="${b}"]`, f).focus(); return null; }
+        turnos.push([x, y]);
+      }
+      out[d] = turnos;
+    }
+    if (!Object.keys(out).length) { toast("Marca al menos un día abierto, o apaga el horario automático", 3200, "warning"); return null; }
+    return out;
+  }
+
+  /* =================== NÚMEROS BLOQUEADOS =================== */
+  function renderBloqueados() {
+    const lista = bloqueados || [];
+    $("#bloqList").innerHTML = lista.map(b =>
+      `<li><span class="icon-line">${ICON("phone")} ${esc(b.telefono)}</span><span class="muted small">${esc(fmtFecha(b.creado))}</span>
+       <button class="btn btn-ghost btn-sm" type="button" data-desbloquear="${esc(b.telefono)}">Desbloquear</button></li>`).join("");
+    $("#bloqVacio").hidden = lista.length > 0;
+  }
+  async function cargarBloqueados() {
+    const id = negId;
+    try {
+      const r = await A.bloqueados(id);
+      if (id !== negId) return;
+      bloqueados = Array.isArray(r) ? r : [];
+      renderBloqueados();
+    } catch (e) { manejarError(e); }
+  }
+  async function bloquearTel(tel) {
+    const id = negId;
+    try {
+      await A.bloquear(id, tel);
+      if (id !== negId) return;
+      bloqueados = null; await cargarBloqueados();
+      toast(`Número ${tel} bloqueado`, 2400, "ban");
+    } catch (e) { manejarError(e); }
+  }
+  $("#bloqAdd").addEventListener("click", () => {
+    const tel = soloCelular($("#bloqTel").value);
+    if (!/^9\d{8}$/.test(tel)) { toast("Celular inválido (9 dígitos que empiezan con 9)", 2600, "warning"); $("#bloqTel").focus(); return; }
+    $("#bloqTel").value = "";
+    bloquearTel(tel);
+  });
+  $("#bloqTel").addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); $("#bloqAdd").click(); } });
+  $("#bloqList").addEventListener("click", async e => {
+    const b = e.target.closest("[data-desbloquear]"); if (!b || b.disabled) return;
+    const tel = b.dataset.desbloquear, id = negId;
+    if (!confirm(`¿Desbloquear el número ${tel}?`)) return;
+    b.disabled = true;
+    try {
+      await A.desbloquear(id, tel);
+      if (id !== negId) return;
+      bloqueados = (bloqueados || []).filter(x => x.telefono !== tel);
+      renderBloqueados();
+      toast("Número desbloqueado", 2000, "check-circle");
+    } catch (err) { b.disabled = false; manejarError(err); }
   });
 
   /* =================== INICIO =================== */

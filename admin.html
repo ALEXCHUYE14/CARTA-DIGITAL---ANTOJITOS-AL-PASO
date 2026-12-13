@@ -93,16 +93,40 @@
           <div><b>Enlace de tu carta</b><span class="muted small" id="shareUrl"></span></div>
           <button class="btn btn-ghost btn-sm" type="button" id="copyLink"><svg class="ic" aria-hidden="true"><use href="#i-copy"></use></svg> Copiar</button>
         </div>
+        <div class="qr-box">
+          <canvas id="qrPrev" width="360" height="360" aria-label="Código QR de tu carta"></canvas>
+          <div class="qr-info">
+            <b>Código QR de tu carta</b>
+            <span class="muted small">Imprímelo en mesas, stickers, volantes o en la puerta. Lleva tu logo al centro y se lee con cualquier celular.</span>
+            <div class="qr-acts">
+              <button class="btn btn-ghost btn-sm" type="button" id="qrDescargar"><svg class="ic" aria-hidden="true"><use href="#i-download"></use></svg> QR (PNG)</button>
+              <button class="btn btn-primary btn-sm" type="button" id="qrCartel"><svg class="ic" aria-hidden="true"><use href="#i-qr"></use></svg> Cartel para imprimir</button>
+            </div>
+          </div>
+        </div>
 
         <h3 class="set-h"><svg class="ic" aria-hidden="true"><use href="#i-power"></use></svg> Estado</h3>
         <label class="setting"><span><b>Tienda abierta</b><small class="muted">Si la apagas, nadie puede hacer pedidos.</small></span><input type="checkbox" class="toggle" id="fAbierta" /></label>
         <label class="setting col"><span><b>Aviso en la carta</b><small class="muted">Ej: "Hoy 2x1 en salchipapas". Vacío = oculto.</small></span><input class="field" id="fMensaje" maxlength="200" /></label>
 
+        <h3 class="set-h"><svg class="ic" aria-hidden="true"><use href="#i-clock"></use></svg> Horario de atención</h3>
+        <label class="setting"><span><b>Abrir y cerrar automáticamente</b><small class="muted">Fuera de horario la carta muestra "Cerrado · abrimos a las…" y no acepta pedidos (hora de Perú).</small></span><input type="checkbox" class="toggle" id="fHorAuto" /></label>
+        <div class="hor-box" id="fHorBox">
+          <div class="hor-grid" id="fHorDias"></div>
+          <p class="muted small">Segundo turno opcional (ej.: 11:00–15:00 y 18:00–23:00). Si cierras pasada la medianoche pon, por ejemplo, 18:00–02:00.</p>
+          <button class="link-btn" type="button" id="fHorCopiar">Copiar el horario del lunes a todos los días</button>
+        </div>
+
+        <h3 class="set-h"><svg class="ic" aria-hidden="true"><use href="#i-printer"></use></svg> Impresión de comandas <small class="muted">(solo en este equipo)</small></h3>
+        <label class="setting"><span><b>Tamaño de papel</b><small class="muted">Ticketera térmica de 58 mm u 80 mm, o impresora normal (A4).</small></span>
+          <select class="field field-sm" id="fPapel"><option value="58">58 mm</option><option value="80">80 mm</option><option value="a4">A4</option></select></label>
+        <label class="setting"><span><b>Imprimir al confirmar</b><small class="muted">Abre la impresión de la comanda cada vez que confirmas un pedido.</small></span><input type="checkbox" class="toggle" id="fAutoPrint" /></label>
+
         <h3 class="set-h"><svg class="ic" aria-hidden="true"><use href="#i-store"></use></svg> Datos</h3>
         <div class="set-grid">
           <label class="lbl">Nombre *<input class="field" id="fNombre" maxlength="60" /></label>
           <label class="lbl">Eslogan<input class="field" id="fEslogan" maxlength="120" /></label>
-          <label class="lbl">WhatsApp (9 dígitos)<input class="field" id="fWhatsapp" maxlength="9" inputmode="numeric" /></label>
+          <label class="lbl">WhatsApp (9 dígitos)<input class="field" id="fWhatsapp" maxlength="16" inputmode="numeric" /></label>
           <label class="lbl">Horario<input class="field" id="fHorario" maxlength="120" /></label>
           <label class="lbl">Dirección<input class="field" id="fDireccion" maxlength="150" /></label>
           <label class="lbl">Ciudad<input class="field" id="fCiudad" maxlength="60" /></label>
@@ -138,6 +162,17 @@
 
         <button class="btn btn-primary" id="saveNeg" type="submit">Guardar cambios</button>
       </form>
+
+      <div class="settings bloq-box" id="bloqBox">
+        <h3 class="set-h"><svg class="ic" aria-hidden="true"><use href="#i-ban"></use></svg> Números bloqueados</h3>
+        <p class="muted small">Estos números no pueden hacer pedidos en tu carta (útil contra pedidos de broma).</p>
+        <div class="bloq-add">
+          <input class="field field-sm" id="bloqTel" maxlength="16" inputmode="numeric" placeholder="Celular (9 dígitos)" aria-label="Celular a bloquear" />
+          <button class="btn btn-ghost btn-sm" id="bloqAdd" type="button">Bloquear</button>
+        </div>
+        <ul class="bloq-list" id="bloqList"></ul>
+        <p class="muted small" id="bloqVacio">No tienes números bloqueados.</p>
+      </div>
     </section>
   </div>
 
@@ -170,6 +205,13 @@
           <div class="icon-picker" id="pIconos" role="radiogroup" aria-label="Icono del plato"></div>
         </div>
       </div>
+      <div class="op-editor">
+        <div class="op-head">
+          <span><b>Extras y variantes</b><small class="muted">Ej.: "Tamaño" (obligatorio, elige 1) o "Cremas" (opcional, hasta 3). El precio de la opción se suma al del plato.</small></span>
+          <button class="btn btn-ghost btn-sm" type="button" id="opAddGrupo"><svg class="ic" aria-hidden="true"><use href="#i-plus"></use></svg> Grupo</button>
+        </div>
+        <div id="opGrupos"></div>
+      </div>
       <div class="modal-foot">
         <button class="btn btn-danger btn-sm" type="button" id="pBorrar"><svg class="ic" aria-hidden="true"><use href="#i-trash"></use></svg> Eliminar</button>
         <button class="btn btn-primary" type="submit" id="pGuardar">Guardar</button>
@@ -178,12 +220,14 @@
   </div>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <div class="ticket" id="ticket" aria-hidden="true"></div>
 
   <script src="js/config.js"></script>
   <script src="js/icons.js"></script>
   <script src="js/common.js"></script>
   <script src="js/store.js"></script>
   <script src="js/imagen.js"></script>
+  <script src="js/qr.js"></script>
   <script src="js/admin.js"></script>
 </body>
 </html>

@@ -151,6 +151,25 @@
     </div>
   </div>
 
+  <!-- Ficha del plato: opciones, cantidad y nota -->
+  <div class="modal sheet" id="platoModal" hidden role="dialog" aria-modal="true" aria-labelledby="plTitle">
+    <form class="sheet-card" id="platoForm" novalidate>
+      <button class="sheet-x" type="button" data-pl-cerrar aria-label="Cerrar"><svg class="ic" aria-hidden="true"><use href="#i-x"></use></svg></button>
+      <div class="sheet-media" id="plMedia"></div>
+      <div class="sheet-body">
+        <h3 id="plTitle"></h3>
+        <p class="muted" id="plDesc"></p>
+        <div id="plGrupos"></div>
+        <label class="pl-nota"><span><svg class="ic" aria-hidden="true"><use href="#i-note"></use></svg> Nota para este plato <small class="muted">(opcional)</small></span>
+          <input class="field" id="plNota" maxlength="80" autocomplete="off" placeholder="Ej.: sin cebolla, bien cocido" /></label>
+      </div>
+      <div class="sheet-foot">
+        <div class="qty"><button type="button" data-pl="-" aria-label="Uno menos"><svg class="ic" aria-hidden="true"><use href="#i-minus"></use></svg></button><span id="plQty">1</span><button type="button" data-pl="+" aria-label="Uno más"><svg class="ic" aria-hidden="true"><use href="#i-plus"></use></svg></button></div>
+        <button class="btn btn-primary" type="submit" id="plAdd">Agregar</button>
+      </div>
+    </form>
+  </div>
+
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
   <script src="js/config.js"></script>

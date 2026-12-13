@@ -33,6 +33,28 @@
     Efectivo: "cash", Yape: "smartphone", Plin: "smartphone", Tarjeta: "card", Transferencia: "wallet"
   };
 
+  /** Extras y variantes (mismas reglas que el servidor). Si algo no cuadra devuelve null. */
+  function cleanOpciones(o) {
+    if (o == null) return [];
+    if (!Array.isArray(o) || o.length > 6) return null;
+    const out = [];
+    for (const g of o) {
+      if (!g || typeof g.nombre !== "string" || !Array.isArray(g.items)) return null;
+      const nombre = g.nombre.trim(), min = Number(g.min), max = Number(g.max), n = g.items.length;
+      if (!nombre || nombre.length > 40 || n < 1 || n > 12 || !Number.isInteger(min) || !Number.isInteger(max) ||
+          min < 0 || max < 1 || max > n || min > max) return null;
+      const items = [];
+      for (const it of g.items) {
+        const nom = typeof it?.nombre === "string" ? it.nombre.trim() : "";
+        const precio = Number(it?.precio);
+        if (!nom || nom.length > 40 || typeof it.precio !== "number" || !Number.isFinite(precio) || precio < 0 || precio > 999) return null;
+        items.push({ nombre: nom, precio, cents: toCents(precio) });
+      }
+      out.push({ nombre, min, max, items });
+    }
+    return out;
+  }
+
   function cleanProduct(p) {
     if (!p || !Number.isSafeInteger(Number(p.id))) return null;
     const precio = Number(p.precio);
@@ -48,8 +70,54 @@
       img: safePath(p.img),
       tag: TAGS[p.tag] ? p.tag : "",
       disponible: p.disponible !== false,
-      orden: Number(p.orden) || 0
+      orden: Number(p.orden) || 0,
+      op: cleanOpciones(p.op ?? p.opciones) || []
     };
+  }
+
+  /* ---------- Horario de atención (hora de Perú, igual que el servidor) ---------- */
+  const HHMM_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+  const aMin = hhmm => Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3, 5));
+  const DIAS = ["", "lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"];
+  /** {"1":[["11:00","15:00"]], ...} válido o {} (sin horario automático). */
+  function cleanHorarios(h) {
+    if (!h || typeof h !== "object" || Array.isArray(h)) return {};
+    const out = {};
+    for (const [k, v] of Object.entries(h)) {
+      if (!/^[1-7]$/.test(k) || !Array.isArray(v) || v.length < 1 || v.length > 2) return {};
+      if (!v.every(r => Array.isArray(r) && r.length === 2 && HHMM_RE.test(r[0]) && HHMM_RE.test(r[1]) && r[0] !== r[1])) return {};
+      out[k] = v.map(r => [r[0], r[1]]);
+    }
+    return out;
+  }
+  /** Día (1=lunes … 7=domingo) y minutos del día en Lima. */
+  function ahoraLima(fecha = new Date()) {
+    try {
+      const partes = new Intl.DateTimeFormat("en-US", { timeZone: "America/Lima", weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
+        .formatToParts(fecha).reduce((o, p) => (o[p.type] = p.value, o), {});
+      const d = { Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6, Sun: 7 }[partes.weekday];
+      const min = (Number(partes.hour) % 24) * 60 + Number(partes.minute);
+      if (d && Number.isFinite(min)) return { d, min };
+    } catch {}
+    const l = new Date(fecha.getTime() - 5 * 3600 * 1000);   // Perú: UTC-5 sin horario de verano
+    return { d: ((l.getUTCDay() + 6) % 7) + 1, min: l.getUTCHours() * 60 + l.getUTCMinutes() };
+  }
+  const enRango = (min, desde, hasta) => { const a = aMin(desde), b = aMin(hasta); return a < b ? min >= a && min < b : min >= a || min < b; };
+  function abiertoAhora(h, ahora = ahoraLima()) {
+    if (!Object.keys(h).length) return true;
+    const ayer = ahora.d === 1 ? 7 : ahora.d - 1;
+    if ((h[ahora.d] || []).some(([a, b]) => aMin(a) < aMin(b) ? ahora.min >= aMin(a) && ahora.min < aMin(b) : ahora.min >= aMin(a))) return true;
+    return (h[ayer] || []).some(([a, b]) => aMin(a) > aMin(b) && ahora.min < aMin(b));
+  }
+  const hora12 = hhmm => { const h = Number(hhmm.slice(0, 2)); return `${h % 12 || 12}:${hhmm.slice(3, 5)} ${h < 12 ? "a. m." : "p. m."}`; };
+  /** "hoy a las 6:00 p. m." / "mañana a las 11:00 a. m." / "el lunes a las …" o "" si nunca abre. */
+  function proximaApertura(h, ahora = ahoraLima()) {
+    for (let off = 0; off <= 7; off++) {
+      const d = ((ahora.d - 1 + off) % 7) + 1;
+      const inicios = (h[d] || []).map(r => r[0]).filter(a => off > 0 || aMin(a) > ahora.min).sort();
+      if (inicios.length) return `${off === 0 ? "hoy" : off === 1 ? "mañana" : `el ${DIAS[d]}`} a las ${hora12(inicios[0])}`;
+    }
+    return "";
   }
 
   function cleanNegocio(n) {
@@ -74,7 +142,8 @@
       recojo_activo: n.recojo_activo !== false || !delivery,
       metodos_pago: metodos.length ? metodos : ["Efectivo"],
       tienda_abierta: n.tienda_abierta !== false,
-      mensaje: String(n.mensaje || "").slice(0, 200)
+      mensaje: String(n.mensaje || "").slice(0, 200),
+      horarios: cleanHorarios(n.horarios)
     };
   }
 
@@ -124,6 +193,8 @@
   function mensajeError(err) {
     const m = String(err?.message || err || "");
     if (m.startsWith("AGOTADO:")) return `"${m.slice(8)}" se acaba de agotar. Lo quitamos de tu pedido.`;
+    if (m.startsWith("FUERA_DE_HORARIO_PLATO:")) return `"${m.slice(23)}" no está disponible a esta hora.`;
+    if (m.startsWith("OPCIONES_INVALIDAS:")) return `Las opciones de "${m.slice(19)}" cambiaron. Vuelve a elegirlas, por favor.`;
     const map = {
       TIENDA_CERRADA: "En este momento no estamos recibiendo pedidos.",
       NEGOCIO_SUSPENDIDO: "Esta carta no está disponible por ahora.",
@@ -137,6 +208,10 @@
       ITEMS_INVALIDOS: "Tu pedido tiene productos inválidos. Revísalo.",
       PRODUCTO_NO_EXISTE: "Un producto ya no existe en la carta. Revisa tu pedido.",
       DEMASIADOS_PEDIDOS: "Ya enviaste varios pedidos. Espera unos minutos o escríbenos por WhatsApp.",
+      FUERA_DE_HORARIO: "Estamos fuera de nuestro horario de atención.",
+      PEDIDO_RECHAZADO: "No pudimos registrar tu pedido. Escríbenos por WhatsApp.",
+      NEGOCIO_SATURADO: "Estamos con muchos pedidos. Intenta en unos minutos o escríbenos por WhatsApp.",
+      LIMITE_BLOQUEADOS: "Llegaste al máximo de 500 números bloqueados.",
       LIMITE_PRODUCTOS: "Llegaste al máximo de 300 platos.",
       LIMITE_CATEGORIAS: "Llegaste al máximo de 40 categorías.",
       SLUG_INVALIDO: "El enlace solo puede tener minúsculas, números y guiones (3 a 40).",
@@ -212,6 +287,7 @@
   window.U = Object.freeze({
     MONEDA, esc, toCents, money, moneyCorto, normalize, safePath, SLUG_RE, ICONO_RE, HEX_RE, CODIGO_RE,
     TAGS, PAGOS, cleanProduct, cleanNegocio, ESTADOS, FLUJO, FINALES, cleanPhone, validarCliente,
+    cleanOpciones, cleanHorarios, ahoraLima, enRango, abiertoAhora, proximaApertura, hora12, HHMM_RE, DIAS,
     mensajeError, fmtHora, fmtFecha, wspLink, slugActual, aplicarTema, toast
   });
 })();

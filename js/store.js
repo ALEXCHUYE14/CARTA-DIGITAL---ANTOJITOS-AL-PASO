@@ -204,6 +204,16 @@
       /** Solo los pedidos nuevos o modificados después de "desde" (ahorra transferencia). */
       pedidosCambios: (negId, desdeISO) =>
         ah(`${T("pedidos")}?select=*&${filtroNeg(negId)}&actualizado=gt.${encodeURIComponent(desdeISO)}&order=actualizado.asc&limit=100`),
+      bloqueados: negId => ah(`${T("bloqueados")}?select=telefono,creado&${filtroNeg(negId)}&order=creado.desc&limit=500`),
+      bloquear: (negId, tel) => {
+        if (!/^9\d{8}$/.test(String(tel))) throw new AppError("TELEFONO_INVALIDO");
+        return ah(T("bloqueados"), { method: "POST", body: { negocio_id: negId, telefono: String(tel) },
+                                     headers: { Prefer: "return=minimal,resolution=ignore-duplicates" } });
+      },
+      desbloquear: (negId, tel) => {
+        if (!/^9\d{8}$/.test(String(tel))) throw new AppError("TELEFONO_INVALIDO");
+        return ah(`${T("bloqueados")}?${filtroNeg(negId)}&telefono=eq.${tel}`, { method: "DELETE" });
+      },
       actualizarPedido: (id, patch) => uno(ah(`${T("pedidos")}?${filtroId(id)}`, { method: "PATCH", body: patch, headers: REP })),
 
       /** Sube una imagen ya comprimida a media/<negocio>/<nombre>.webp con caché de 1 año. */

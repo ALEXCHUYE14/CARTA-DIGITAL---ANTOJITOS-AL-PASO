@@ -114,6 +114,102 @@ create table if not exists public.productos (
 create index if not exists productos_negocio_idx on public.productos (negocio_id, orden);
 create index if not exists productos_categoria_idx on public.productos (categoria_id, negocio_id);
 
+-- Horario de atención (hora de Perú). Formato: {"1":[["11:00","15:00"],["18:00","02:00"]], ... "7":[...]}
+--  1 = lunes … 7 = domingo; hasta 2 turnos por día; un turno puede pasar la medianoche.
+--  {} = sin horario automático (solo cuenta el interruptor "tienda abierta"). Día ausente = cerrado.
+create or replace function public.horarios_validos(h jsonb)
+returns boolean language plpgsql immutable as $$
+declare k text; v jsonb; r jsonb;
+begin
+  if h is null or jsonb_typeof(h) <> 'object' then return false; end if;
+  for k, v in select key, value from jsonb_each(h) loop
+    if k !~ '^[1-7]$' or jsonb_typeof(v) <> 'array' or jsonb_array_length(v) not between 1 and 2 then return false; end if;
+    for r in select value from jsonb_array_elements(v) loop
+      if jsonb_typeof(r) <> 'array' or jsonb_array_length(r) <> 2
+         or coalesce(r->>0, '') !~ '^([01][0-9]|2[0-3]):[0-5][0-9]$'
+         or coalesce(r->>1, '') !~ '^([01][0-9]|2[0-3]):[0-5][0-9]$'
+         or r->>0 = r->>1 then return false; end if;
+    end loop;
+  end loop;
+  return true;
+end $$;
+
+-- ¿La hora t está dentro del rango? (soporta rangos que cruzan la medianoche)
+create or replace function public.en_rango(t time, desde time, hasta time)
+returns boolean language sql immutable as $$
+  select case when desde < hasta then t >= desde and t < hasta else t >= desde or t < hasta end;
+$$;
+
+create or replace function public.hora_local()
+returns timestamp language sql stable as $$ select now() at time zone 'America/Lima' $$;
+
+create or replace function public.abierto_ahora(h jsonb)
+returns boolean language plpgsql stable as $$
+declare
+  l  timestamp := public.hora_local();
+  d  int := extract(isodow from l)::int;
+  ay int := case when d = 1 then 7 else d - 1 end;
+  t  time := l::time;
+  r  jsonb;
+begin
+  if h is null or h = '{}'::jsonb then return true; end if;
+  for r in select value from jsonb_array_elements(coalesce(h->(d::text), '[]')) loop
+    if (r->>0)::time < (r->>1)::time then
+      if t >= (r->>0)::time and t < (r->>1)::time then return true; end if;
+    elsif t >= (r->>0)::time then return true;                       -- turno que empieza hoy y pasa la medianoche
+    end if;
+  end loop;
+  for r in select value from jsonb_array_elements(coalesce(h->(ay::text), '[]')) loop
+    if (r->>0)::time > (r->>1)::time and t < (r->>1)::time then return true; end if;   -- turno de ayer que sigue
+  end loop;
+  return false;
+end $$;
+
+alter table public.negocios add column if not exists horarios jsonb not null default '{}'::jsonb;
+alter table public.negocios drop constraint if exists negocios_horarios_ok;
+alter table public.negocios add constraint negocios_horarios_ok check (public.horarios_validos(horarios));
+
+-- Categorías con franja horaria (ej.: Desayunos 07:00–11:00). Sin franja = todo el día.
+alter table public.categorias add column if not exists hora_desde time;
+alter table public.categorias add column if not exists hora_hasta time;
+alter table public.categorias drop constraint if exists categorias_franja_ok;
+alter table public.categorias add constraint categorias_franja_ok
+  check ((hora_desde is null) = (hora_hasta is null) and (hora_desde is null or hora_desde <> hora_hasta));
+
+-- Extras y variantes del plato. Formato:
+--  [{"nombre":"Tamaño","min":1,"max":1,"items":[{"nombre":"Personal","precio":0},{"nombre":"Familiar","precio":10}]}]
+--  min = cuántas debe elegir como mínimo (0 = opcional), max = máximo. Hasta 6 grupos × 12 opciones.
+create or replace function public.opciones_validas(o jsonb)
+returns boolean language plpgsql immutable as $$
+declare g jsonb; it jsonb; n int;
+begin
+  if o is null or jsonb_typeof(o) <> 'array' or jsonb_array_length(o) > 6 then return false; end if;
+  for g in select value from jsonb_array_elements(o) loop
+    if jsonb_typeof(g) <> 'object' or jsonb_typeof(g->'nombre') <> 'string'
+       or char_length(btrim(g->>'nombre')) not between 1 and 40
+       or jsonb_typeof(g->'items') <> 'array'
+       or coalesce(g->>'min', '') !~ '^[0-9]{1,2}$' or coalesce(g->>'max', '') !~ '^[0-9]{1,2}$' then
+      return false;
+    end if;
+    n := jsonb_array_length(g->'items');
+    if n not between 1 and 12 or (g->>'max')::int not between 1 and n
+       or (g->>'min')::int > (g->>'max')::int then return false; end if;
+    for it in select value from jsonb_array_elements(g->'items') loop
+      if jsonb_typeof(it) <> 'object' or jsonb_typeof(it->'nombre') <> 'string'
+         or char_length(btrim(it->>'nombre')) not between 1 and 40
+         or jsonb_typeof(it->'precio') <> 'number'
+         or (it->>'precio')::numeric not between 0 and 999
+         or (it->>'precio')::numeric <> round((it->>'precio')::numeric, 2) then
+        return false;
+      end if;
+    end loop;
+  end loop;
+  return true;
+end $$;
+alter table public.productos add column if not exists opciones jsonb not null default '[]'::jsonb;
+alter table public.productos drop constraint if exists productos_opciones_ok;
+alter table public.productos add constraint productos_opciones_ok check (public.opciones_validas(opciones));
+
 create table if not exists public.pedidos (
   id                  bigint generated always as identity primary key,
   negocio_id          uuid not null references public.negocios(id) on delete cascade,
@@ -139,6 +235,29 @@ create table if not exists public.pedidos (
 create index if not exists pedidos_negocio_creado_idx on public.pedidos (negocio_id, creado desc);
 create index if not exists pedidos_negocio_act_idx    on public.pedidos (negocio_id, actualizado);
 create index if not exists pedidos_negocio_tel_idx    on public.pedidos (negocio_id, telefono, creado desc);
+create index if not exists pedidos_negocio_estado_idx on public.pedidos (negocio_id, estado, creado desc);
+
+-- Números que el negocio bloqueó (pedidos de broma)
+create table if not exists public.bloqueados (
+  negocio_id uuid not null references public.negocios(id) on delete cascade,
+  telefono   text not null check (telefono ~ '^9[0-9]{8}$'),
+  creado     timestamptz not null default now(),
+  primary key (negocio_id, telefono)
+);
+
+-- Anti-spam por conexión: solo una huella cifrada de la IP (nunca la IP), se borra en 1 día
+create table if not exists public.pedido_intentos (
+  origen text not null check (char_length(origen) = 32),
+  creado timestamptz not null default now()
+);
+create index if not exists pedido_intentos_idx on public.pedido_intentos (origen, creado desc);
+
+-- Sal secreta para la huella (nadie puede leerla desde la API)
+create table if not exists public.secreto_interno (
+  id  int primary key default 1 check (id = 1),
+  sal text not null default encode(sha256(convert_to(gen_random_uuid()::text || clock_timestamp()::text, 'UTF8')), 'hex')
+);
+insert into public.secreto_interno (id) values (1) on conflict do nothing;
 
 -- ---------- 2. FUNCIONES DE APOYO ----------
 create or replace function public.es_plataforma()
@@ -220,6 +339,19 @@ drop trigger if exists pedidos_antes_update on public.pedidos;
 create trigger pedidos_antes_update before update on public.pedidos
   for each row execute function public.pedidos_antes_update();
 
+-- Máx. 500 números bloqueados por negocio
+create or replace function public.limite_bloqueados()
+returns trigger language plpgsql security definer set search_path = public as $$
+begin
+  if (select count(*) from public.bloqueados where negocio_id = new.negocio_id) >= 500 then
+    raise exception 'LIMITE_BLOQUEADOS';
+  end if;
+  return new;
+end $$;
+drop trigger if exists bloqueados_limite on public.bloqueados;
+create trigger bloqueados_limite before insert on public.bloqueados
+  for each row execute function public.limite_bloqueados();
+
 -- ---------- 3. FUNCIONES PÚBLICAS (anon) ----------
 create or replace function public.negocio_operativo(n public.negocios)
 returns boolean language sql immutable as $$
@@ -240,15 +372,20 @@ returns jsonb language sql stable security definer set search_path = public as $
         'portada', n.portada, 'color1', n.color1, 'color2', n.color2,
         'costo_delivery', n.costo_delivery, 'delivery_activo', n.delivery_activo,
         'recojo_activo', n.recojo_activo, 'metodos_pago', n.metodos_pago,
-        'tienda_abierta', n.tienda_abierta, 'mensaje', n.mensaje),
+        'tienda_abierta', n.tienda_abierta, 'mensaje', n.mensaje)
+        || case when n.horarios <> '{}'::jsonb then jsonb_build_object('horarios', n.horarios) else '{}'::jsonb end,
       'categorias', coalesce((
         select jsonb_agg(jsonb_build_object('id', c.id, 'nombre', c.nombre, 'icono', c.icono)
+                         || case when c.hora_desde is not null then jsonb_build_object(
+                              'desde', to_char(c.hora_desde, 'HH24:MI'), 'hasta', to_char(c.hora_hasta, 'HH24:MI')) else '{}'::jsonb end
                          order by c.orden, c.id)
         from public.categorias c where c.negocio_id = n.id), '[]'::jsonb),
       'productos', coalesce((
         select jsonb_agg(jsonb_build_object('id', p.id, 'cat', p.categoria_id, 'nombre', p.nombre,
                          'desc', p.descripcion, 'precio', p.precio, 'icono', p.icono, 'img', p.img,
-                         'tag', p.tag, 'disponible', p.disponible) order by p.orden, p.id)
+                         'tag', p.tag, 'disponible', p.disponible)
+                         || case when p.opciones <> '[]'::jsonb then jsonb_build_object('op', p.opciones) else '{}'::jsonb end
+                         order by p.orden, p.id)
         from public.productos p where p.negocio_id = n.id), '[]'::jsonb))
   end
   from (select 1) uno
@@ -272,17 +409,33 @@ declare
   v_item    jsonb;
   v_id      bigint;
   v_qty     int;
-  v_ids     bigint[] := '{}';
+  v_firmas  text[] := '{}';
+  v_op      jsonb;
+  v_par     jsonb;
+  v_g       int;
+  v_i       int;
+  v_k       int;
+  v_keys    int[];
+  v_grp     jsonb;
+  v_opt     jsonb;
+  v_unit    numeric(10,2);
+  v_etq     jsonb;
+  v_nota_l  text;
+  v_linea   jsonb;
   v_lineas  jsonb := '[]'::jsonb;
   v_sub     numeric(10,2) := 0;
   v_envio   numeric(6,2)  := 0;
   v_unid    int := 0;
   v_codigo  text;
+  v_hdr     jsonb;
+  v_ip      text;
+  v_origen  text;
 begin
   select * into v_neg from public.negocios where slug = lower(btrim(coalesce(p_slug, '')));
   if not found then raise exception 'NEGOCIO_NO_EXISTE'; end if;
   if not public.negocio_operativo(v_neg) then raise exception 'NEGOCIO_SUSPENDIDO'; end if;
   if not v_neg.tienda_abierta then raise exception 'TIENDA_CERRADA'; end if;
+  if not public.abierto_ahora(v_neg.horarios) then raise exception 'FUERA_DE_HORARIO'; end if;
 
   p_tipo      := lower(btrim(coalesce(p_tipo, '')));
   p_nombre    := btrim(regexp_replace(coalesce(p_nombre, ''), '\s+', ' ', 'g'));
@@ -304,11 +457,41 @@ begin
   if p_items is null or jsonb_typeof(p_items) <> 'array'
      or jsonb_array_length(p_items) not between 1 and 30      then raise exception 'ITEMS_INVALIDOS'; end if;
 
-  -- Anti-spam: máx. 3 pedidos por celular cada 10 min en el mismo negocio
+  -- Anti-spam 1: número bloqueado por el negocio (mensaje genérico, no revela el bloqueo)
+  if exists (select 1 from public.bloqueados where negocio_id = v_neg.id and telefono = p_telefono) then
+    raise exception 'PEDIDO_RECHAZADO';
+  end if;
+
+  -- Anti-spam 2: máx. 3 pedidos por celular cada 10 min en el mismo negocio
   if (select count(*) from public.pedidos
        where negocio_id = v_neg.id and telefono = p_telefono
          and creado > now() - interval '10 minutes') >= 3 then
     raise exception 'DEMASIADOS_PEDIDOS';
+  end if;
+
+  -- Anti-spam 3: por conexión (aunque cambien de número). Cloudflare fija cf-connecting-ip.
+  begin
+    v_hdr := nullif(current_setting('request.headers', true), '')::jsonb;
+    v_ip  := btrim(coalesce(nullif(v_hdr->>'cf-connecting-ip', ''),
+                            split_part(coalesce(v_hdr->>'x-forwarded-for', ''), ',', 1)));
+  exception when others then v_ip := '';
+  end;
+  if coalesce(v_ip, '') <> '' then
+    v_origen := substr(encode(sha256(convert_to(
+                  (select sal from public.secreto_interno where id = 1) || '|' || v_ip, 'UTF8')), 'hex'), 1, 32);
+    if (select count(*) from public.pedido_intentos
+         where origen = v_origen and creado > now() - interval '10 minutes') >= 6
+       or (select count(*) from public.pedido_intentos
+         where origen = v_origen and creado > now() - interval '1 hour') >= 15 then
+      raise exception 'DEMASIADOS_PEDIDOS';
+    end if;
+  end if;
+
+  -- Anti-spam 4: si hay demasiados pedidos sin atender, el negocio no se inunda
+  if (select count(*) from public.pedidos
+       where negocio_id = v_neg.id and estado = 'recibido'
+         and creado > now() - interval '3 hours') >= 30 then
+    raise exception 'NEGOCIO_SATURADO';
   end if;
 
   for v_item in select value from jsonb_array_elements(p_items) loop
@@ -319,16 +502,65 @@ begin
     end if;
     v_id  := (v_item->>'id')::bigint;
     v_qty := (v_item->>'qty')::int;
-    if v_qty not between 1 and 50 or v_id = any(v_ids) then raise exception 'ITEMS_INVALIDOS'; end if;
-    v_ids := v_ids || v_id;
+    if v_qty not between 1 and 50 then raise exception 'ITEMS_INVALIDOS'; end if;
 
     select * into v_prod from public.productos where id = v_id and negocio_id = v_neg.id;
     if not found then raise exception 'PRODUCTO_NO_EXISTE'; end if;
     if not v_prod.disponible then raise exception 'AGOTADO:%', v_prod.nombre; end if;
+    if exists (select 1 from public.categorias c
+                where c.id = v_prod.categoria_id and c.hora_desde is not null
+                  and not public.en_rango(public.hora_local()::time, c.hora_desde, c.hora_hasta)) then
+      raise exception 'FUERA_DE_HORARIO_PLATO:%', v_prod.nombre;
+    end if;
 
-    v_lineas := v_lineas || jsonb_build_array(jsonb_build_object(
-      'id', v_id, 'nombre', v_prod.nombre, 'precio', v_prod.precio, 'qty', v_qty));
-    v_sub  := v_sub + v_prod.precio * v_qty;
+    -- Nota del plato ("sin cebolla")
+    if v_item ? 'nota' and jsonb_typeof(v_item->'nota') <> 'string' then raise exception 'ITEMS_INVALIDOS'; end if;
+    v_nota_l := btrim(regexp_replace(coalesce(v_item->>'nota', ''), '\s+', ' ', 'g'));
+    if char_length(v_nota_l) > 80 then raise exception 'NOTA_LARGA'; end if;
+
+    -- Opciones elegidas: [[grupo, opción], ...] → se validan contra la carta y se cobran aquí
+    v_op := coalesce(v_item->'op', '[]'::jsonb);
+    if jsonb_typeof(v_op) <> 'array' or jsonb_array_length(v_op) > 72 then raise exception 'ITEMS_INVALIDOS'; end if;
+    v_keys := '{}';
+    for v_par in select value from jsonb_array_elements(v_op) loop
+      if jsonb_typeof(v_par) <> 'array' or jsonb_array_length(v_par) <> 2
+         or coalesce(v_par->>0, '') !~ '^[0-9]{1,2}$' or coalesce(v_par->>1, '') !~ '^[0-9]{1,2}$' then
+        raise exception 'OPCIONES_INVALIDAS:%', v_prod.nombre;
+      end if;
+      v_g := (v_par->>0)::int; v_i := (v_par->>1)::int;
+      if v_prod.opciones->v_g is null or v_prod.opciones->v_g->'items'->v_i is null
+         or (v_g * 100 + v_i) = any(v_keys) then
+        raise exception 'OPCIONES_INVALIDAS:%', v_prod.nombre;
+      end if;
+      v_keys := v_keys || (v_g * 100 + v_i);
+    end loop;
+    for v_g in 0 .. jsonb_array_length(v_prod.opciones) - 1 loop
+      v_grp := v_prod.opciones->v_g;
+      v_k := (select count(*) from unnest(v_keys) k where k / 100 = v_g);
+      if v_k < (v_grp->>'min')::int or v_k > (v_grp->>'max')::int then
+        raise exception 'OPCIONES_INVALIDAS:%', v_prod.nombre;
+      end if;
+    end loop;
+    v_unit := v_prod.precio;
+    v_etq  := '[]'::jsonb;
+    for v_k in select k from unnest(v_keys) k order by k loop
+      v_grp := v_prod.opciones->(v_k / 100);
+      v_opt := v_grp->'items'->(v_k % 100);
+      v_unit := v_unit + (v_opt->>'precio')::numeric;
+      v_etq  := v_etq || to_jsonb((v_grp->>'nombre') || ': ' || (v_opt->>'nombre'));
+    end loop;
+
+    -- La misma combinación no puede repetirse en dos líneas
+    if (v_id::text || '|' || array_to_string(array(select unnest(v_keys) order by 1), ',') || '|' || lower(v_nota_l)) = any(v_firmas) then
+      raise exception 'ITEMS_INVALIDOS';
+    end if;
+    v_firmas := v_firmas || (v_id::text || '|' || array_to_string(array(select unnest(v_keys) order by 1), ',') || '|' || lower(v_nota_l));
+
+    v_linea := jsonb_build_object('id', v_id, 'nombre', v_prod.nombre, 'precio', v_unit, 'qty', v_qty);
+    if jsonb_array_length(v_etq) > 0 then v_linea := v_linea || jsonb_build_object('opciones', v_etq); end if;
+    if v_nota_l <> '' then v_linea := v_linea || jsonb_build_object('nota', v_nota_l); end if;
+    v_lineas := v_lineas || jsonb_build_array(v_linea);
+    v_sub  := v_sub + v_unit * v_qty;
     v_unid := v_unid + v_qty;
   end loop;
   if v_unid > 100 then raise exception 'ITEMS_INVALIDOS'; end if;
@@ -346,9 +578,14 @@ begin
           v_sub, v_envio, v_sub + v_envio,
           jsonb_build_array(jsonb_build_object('estado', 'recibido', 'at', now())));
 
-  -- Limpieza ocasional de pedidos antiguos (ahorra espacio en la base de datos)
+  if v_origen is not null then
+    insert into public.pedido_intentos (origen) values (v_origen);
+  end if;
+
+  -- Limpieza ocasional de pedidos antiguos e intentos (ahorra espacio en la base de datos)
   if random() < 0.05 then
     delete from public.pedidos where negocio_id = v_neg.id and creado < now() - interval '120 days';
+    delete from public.pedido_intentos where creado < now() - interval '1 day';
   end if;
 
   return jsonb_build_object('codigo', v_codigo, 'items', v_lineas, 'subtotal', v_sub,
@@ -447,34 +684,39 @@ end $$;
 
 -- ---------- 5. PERMISOS (mínimo privilegio) ----------
 revoke all on public.negocios, public.categorias, public.productos, public.pedidos,
-              public.miembros, public.plataforma_admins from anon, authenticated;
+              public.miembros, public.plataforma_admins, public.bloqueados,
+              public.pedido_intentos, public.secreto_interno from anon, authenticated;
 
 grant select on public.negocios to authenticated;
 grant update (nombre, eslogan, whatsapp, direccion, ciudad, horario, logo, portada, color1, color2,
-              costo_delivery, delivery_activo, recojo_activo, metodos_pago, tienda_abierta, mensaje)
+              costo_delivery, delivery_activo, recojo_activo, metodos_pago, tienda_abierta, mensaje, horarios)
   on public.negocios to authenticated;
 grant select, delete on public.categorias to authenticated;
-grant insert (negocio_id, nombre, icono, orden) on public.categorias to authenticated;
-grant update (nombre, icono, orden) on public.categorias to authenticated;
+grant insert (negocio_id, nombre, icono, orden, hora_desde, hora_hasta) on public.categorias to authenticated;
+grant update (nombre, icono, orden, hora_desde, hora_hasta) on public.categorias to authenticated;
 grant select, delete on public.productos to authenticated;
-grant insert (negocio_id, categoria_id, nombre, descripcion, precio, icono, img, tag, disponible, orden)
+grant insert (negocio_id, categoria_id, nombre, descripcion, precio, icono, img, tag, disponible, orden, opciones)
   on public.productos to authenticated;
-grant update (categoria_id, nombre, descripcion, precio, icono, img, tag, disponible, orden)
+grant update (categoria_id, nombre, descripcion, precio, icono, img, tag, disponible, orden, opciones)
   on public.productos to authenticated;
 grant select on public.pedidos to authenticated;
 grant update (estado, repartidor_nombre, repartidor_telefono) on public.pedidos to authenticated;
 grant select on public.miembros, public.plataforma_admins to authenticated;
+grant select, delete on public.bloqueados to authenticated;
+grant insert (negocio_id, telefono) on public.bloqueados to authenticated;
 
 do $$
 declare f text;
 begin
   foreach f in array array[
     'es_plataforma()', 'es_miembro(uuid)', 'texto_a_uuid(text)', 'negocio_operativo(public.negocios)',
-    'carta_publica(text)', 'carta_version(text)',
+    'carta_publica(text)', 'carta_version(text)', 'opciones_validas(jsonb)', 'horarios_validos(jsonb)',
+    'en_rango(time, time, time)', 'hora_local()', 'abierto_ahora(jsonb)',
     'crear_pedido(text, jsonb, text, text, text, text, text, text)', 'ver_pedido(text, timestamptz)',
     'mis_negocios()', 'plataforma_negocios()', 'crear_negocio(text, text, text)',
     'estado_negocio(uuid, boolean, date)', 'asignar_miembro(uuid, text, text)',
-    'negocios_antes_update()', 'carta_tocar()', 'limite_carta()', 'pedidos_antes_update()']
+    'negocios_antes_update()', 'carta_tocar()', 'limite_carta()', 'pedidos_antes_update()',
+    'limite_bloqueados()']
   loop
     execute format('revoke execute on function public.%s from public, anon, authenticated', f);
   end loop;
@@ -483,6 +725,7 @@ grant execute on function public.carta_publica(text), public.carta_version(text)
   public.crear_pedido(text, jsonb, text, text, text, text, text, text),
   public.ver_pedido(text, timestamptz) to anon, authenticated;
 grant execute on function public.es_plataforma(), public.es_miembro(uuid), public.texto_a_uuid(text),
+  public.opciones_validas(jsonb), public.horarios_validos(jsonb),
   public.mis_negocios(), public.plataforma_negocios(), public.crear_negocio(text, text, text),
   public.estado_negocio(uuid, boolean, date), public.asignar_miembro(uuid, text, text)
   to authenticated;
@@ -494,6 +737,13 @@ alter table public.productos         enable row level security;
 alter table public.pedidos           enable row level security;
 alter table public.miembros          enable row level security;
 alter table public.plataforma_admins enable row level security;
+alter table public.bloqueados        enable row level security;
+alter table public.pedido_intentos   enable row level security;   -- sin políticas: nadie desde la API
+alter table public.secreto_interno   enable row level security;   -- sin políticas: nadie desde la API
+
+drop policy if exists bloqueados_todo on public.bloqueados;
+create policy bloqueados_todo on public.bloqueados for all to authenticated
+  using (public.es_miembro(negocio_id)) with check (public.es_miembro(negocio_id));
 
 drop policy if exists negocios_leer on public.negocios;
 drop policy if exists negocios_editar on public.negocios;

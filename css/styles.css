@@ -590,3 +590,126 @@ html,body{overflow-x:clip}
 .fly .ic{width:60%;height:60%}
 @keyframes bump{0%{transform:scale(1)}35%{transform:scale(1.28) rotate(-8deg)}65%{transform:scale(.92) rotate(4deg)}100%{transform:scale(1)}}
 .cart-btn.bump{animation:bump .5s cubic-bezier(.3,1.6,.5,1)}
+
+/* ===== Números bloqueados ===== */
+.bloq-box{margin-top:18px}
+.bloq-add{display:flex;gap:8px;margin:10px 0}
+.bloq-add .field{flex:1;min-width:0}
+.bloq-list{list-style:none;margin:0;padding:0;display:grid;gap:6px}
+.bloq-list li{display:flex;align-items:center;gap:10px;justify-content:space-between;flex-wrap:wrap;padding:8px 10px;border-radius:12px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.08)}
+.bloq-list li .muted{margin-left:auto}
+
+/* ===== Extras y variantes: ficha del plato ===== */
+.card-media[data-act="ver"]{cursor:pointer}
+.card-media[data-act="ver"]:focus-visible{outline:2px solid var(--yellow);outline-offset:-2px}
+.card-opts{display:inline-flex;align-items:center;gap:5px;margin-top:6px;font-size:12px;color:var(--muted)}
+.card-opts .ic{width:14px;height:14px;flex:none}
+.price em{display:block;font-style:normal;font-size:11px;font-weight:600;color:var(--muted);letter-spacing:.3px;text-transform:uppercase;line-height:1}
+.add-n{display:inline-grid;place-items:center;min-width:20px;height:20px;padding:0 6px;border-radius:999px;background:#fff;color:var(--red);font-size:12px}
+.ci-info .ci-ops{display:block;font-size:12px;color:var(--muted);line-height:1.35;margin:2px 0;overflow-wrap:anywhere}
+.sheet{align-items:end;padding:0}
+.sheet-card{position:relative;width:min(520px,100%);max-height:92vh;display:flex;flex-direction:column;background:var(--bg2);border:1px solid var(--line);
+  border-radius:24px 24px 0 0;overflow:hidden;animation:sheetUp .28s cubic-bezier(.2,.9,.3,1)}
+@keyframes sheetUp{from{transform:translateY(40px);opacity:0}to{transform:none;opacity:1}}
+@media (min-width:700px){.sheet{align-items:center;padding:20px}.sheet-card{border-radius:24px}}
+.sheet-x{position:absolute;top:12px;right:12px;z-index:2;width:40px;height:40px;border-radius:50%;display:grid;place-items:center;
+  background:rgba(0,0,0,.55);color:#fff;backdrop-filter:blur(6px)}
+.sheet-x .ic{width:18px;height:18px}
+.sheet-media{flex:none;aspect-ratio:16/9;max-height:34vh;background:var(--card);display:grid;place-items:center;overflow:hidden}
+.sheet-media img{width:100%;height:100%;object-fit:cover}
+.sheet-media .ph-icon .ic{width:72px;height:72px}
+.sheet-body{flex:1;overflow-y:auto;padding:18px 20px 8px;overscroll-behavior:contain}
+.sheet-body h3{font-family:'Bebas Neue';font-size:32px;letter-spacing:.5px;line-height:1.05;overflow-wrap:anywhere}
+.sheet-body > p{margin:6px 0 4px;font-size:14px}
+.pl-grupo{border:0;margin:16px 0 0;padding:0}
+.pl-grupo legend{display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;margin-bottom:8px}
+.pl-grupo legend b{font-size:15px}
+.pl-regla{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.4px;color:var(--muted);background:var(--card);border:1px solid var(--line);padding:3px 8px;border-radius:999px;white-space:nowrap}
+.pl-regla.req{color:var(--yellow);border-color:currentColor}
+.pl-grupo.invalid .pl-regla{color:#fff;background:var(--red);border-color:var(--red)}
+.pl-op{display:flex;align-items:center;gap:12px;padding:12px 14px;border:1px solid var(--line);border-radius:14px;margin-bottom:6px;cursor:pointer;background:var(--card);transition:border-color .15s}
+.pl-op:has(input:checked){border-color:var(--yellow)}
+.pl-op input{width:18px;height:18px;accent-color:var(--yellow);flex:none}
+.pl-op span{flex:1;overflow-wrap:anywhere}
+.pl-op em{font-style:normal;font-size:13px;font-weight:700;color:var(--yellow);white-space:nowrap}
+.pl-nota{display:block;margin:16px 0 8px}
+.pl-nota > span{display:flex;align-items:center;gap:6px;font-size:14px;font-weight:600;margin-bottom:8px}
+.pl-nota .ic{width:16px;height:16px}
+.sheet-foot{flex:none;display:flex;gap:12px;align-items:center;padding:12px 20px calc(12px + env(safe-area-inset-bottom));border-top:1px solid var(--line);background:var(--bg2)}
+.sheet-foot .btn{flex:1;justify-content:center}
+.sheet-foot .btn:disabled{opacity:.55;cursor:not-allowed}
+
+/* ===== Extras y variantes: panel y seguimiento ===== */
+.order-items li{flex-wrap:wrap}
+.it-det{display:block;flex-basis:100%;padding-left:22px;font-size:12px;color:var(--muted);line-height:1.4;overflow-wrap:anywhere}
+.it-det i{font-style:normal;color:var(--yellow);display:inline-flex;align-items:center;gap:4px}
+.it-det .ic{width:12px;height:12px}
+.ti .it-det{padding-left:0}
+.op-editor{border-top:1px solid var(--line);margin-top:16px;padding-top:14px}
+.op-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:10px}
+.op-head span{display:flex;flex-direction:column;gap:3px}
+.op-head small{font-size:12px;line-height:1.4}
+.op-head .btn{flex:none}
+.op-grupo{border:1px solid var(--line);border-radius:14px;padding:12px;margin-bottom:10px;background:rgba(255,255,255,.02)}
+.op-row{display:flex;align-items:center;gap:8px}
+.op-row .field{flex:1;min-width:0}
+.op-reglas{flex-wrap:wrap;gap:14px;margin:10px 0;font-size:13px}
+.op-max{display:inline-flex;align-items:center;gap:8px;color:var(--muted)}
+.op-max .field{width:64px;flex:none}
+.op-items{display:grid;gap:6px}
+.op-item{display:flex;align-items:center;gap:8px}
+.op-item > .field{flex:1;min-width:0}
+.op-precio{display:inline-flex;align-items:center;gap:4px;font-size:12px;color:var(--muted);flex:none}
+.op-precio .field{width:84px}
+.op-grupo .link-btn{margin-top:8px;font-size:13px}
+.sold-out.soon{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--yellow);border-color:rgba(255,212,0,.35);text-align:left;line-height:1.2}
+.sold-out .ic{width:14px;height:14px;flex:none}
+
+/* ===== Horario de atención (panel) ===== */
+.hor-box{margin:4px 0 12px}
+.hor-grid{display:grid;gap:8px;margin-bottom:8px}
+.hor-dia{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.hor-dia .chk{min-width:78px}
+.hor-turno{display:inline-flex;align-items:center;gap:6px}
+.hor-turno .field{width:112px;padding:8px 10px;color-scheme:dark}
+.hor-turno.t2 .field{opacity:.85}
+.hor-cerrado{display:none}
+.hor-dia.cerrado .hor-turno{display:none}
+.hor-dia.cerrado .hor-cerrado{display:inline}
+.franja-btn{gap:6px;white-space:nowrap}
+.franja-btn .ic{width:15px;height:15px}
+.franja-btn.on{border-color:var(--yellow);color:var(--yellow)}
+@media (max-width:600px){.hor-turno .field{width:96px}.franja-btn{order:5}}
+
+/* ===== QR de la carta (panel) ===== */
+.qr-box{display:flex;gap:16px;align-items:center;padding:14px;border:1px solid var(--line);border-radius:18px;background:var(--card);margin-top:10px}
+.qr-box canvas{width:132px;height:132px;border-radius:12px;background:#fff;flex:none}
+.qr-info{display:flex;flex-direction:column;gap:6px;min-width:0}
+.qr-acts{display:flex;gap:8px;flex-wrap:wrap;margin-top:4px}
+@media (max-width:520px){.qr-box{flex-direction:column;text-align:center}.qr-acts{justify-content:center}}
+.print-btn{display:inline-flex;align-items:center;gap:6px;margin:6px 0 2px;font-size:13px}
+.print-btn .ic{width:16px;height:16px}
+
+/* ===== Comanda impresa ===== */
+.ticket{display:none}
+@media print{
+  @page{margin:0}
+  body.imprimiendo > *:not(#ticket){display:none !important}
+  body.imprimiendo{background:#fff !important;color:#000 !important;min-height:0}
+  body.imprimiendo #ticket{display:block;color:#000;background:#fff;font:12px/1.35 "Courier New",Courier,monospace;padding:3mm 2mm}
+  #ticket.papel-58{width:48mm}
+  #ticket.papel-80{width:72mm}
+  #ticket.papel-a4{width:120mm;font-size:14px;padding:12mm}
+  #ticket hr{border:0;border-top:1px dashed #000;margin:2mm 0}
+  #ticket .tk-c{text-align:center}
+  #ticket .tk-neg{font-size:1.35em;font-weight:700;text-transform:uppercase}
+  #ticket .tk-cod{font-size:1.6em;font-weight:700;letter-spacing:1px}
+  #ticket .tk-tipo{font-weight:700;border:1px solid #000;margin:1mm 0;padding:.5mm 0}
+  #ticket .tk-row{display:flex;justify-content:space-between;gap:2mm}
+  #ticket .tk-row span:last-child{white-space:nowrap}
+  #ticket .tk-item{margin-bottom:1mm}
+  #ticket .tk-sub{padding-left:3mm;font-size:.92em}
+  #ticket .tk-nota{font-weight:700}
+  #ticket .tk-total{font-size:1.25em}
+  #ticket *{overflow-wrap:anywhere}
+}

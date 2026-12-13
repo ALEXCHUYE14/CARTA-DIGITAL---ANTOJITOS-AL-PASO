@@ -144,8 +144,11 @@
       items.push(`<li class="done cancel"><span class="dot">${ICON("x-circle")}</span><span class="lbl">Pedido cancelado</span><span class="time">${esc(horaDe("cancelado"))}</span></li>`);
     $("#timeline").innerHTML = items.join("");
 
-    const lineas = (Array.isArray(p.items) ? p.items : []).map(it =>
-      `<div class="ti"><span>${esc(it.qty)} × ${esc(it.nombre)}</span><span>${money(toCents(it.precio) * Number(it.qty || 0))}</span></div>`).join("");
+    const lineas = (Array.isArray(p.items) ? p.items : []).map(it => {
+      const det = [...(Array.isArray(it.opciones) ? it.opciones.filter(o => typeof o === "string") : []),
+                   ...(typeof it.nota === "string" && it.nota ? [`Nota: ${it.nota}`] : [])];
+      return `<div class="ti"><span>${esc(it.qty)} × ${esc(it.nombre)}${det.length ? `<small class="it-det">${esc(det.join(" · "))}</small>` : ""}</span><span>${money(toCents(it.precio) * Number(it.qty || 0))}</span></div>`;
+    }).join("");
     $("#tItems").innerHTML = `${lineas}
       <div class="ti sub"><span>Subtotal</span><span>${money(toCents(p.subtotal))}</span></div>
       ${tipo === "delivery" ? `<div class="ti sub"><span>Delivery</span><span>${money(toCents(p.costo_delivery))}</span></div>` : ""}

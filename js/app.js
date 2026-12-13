@@ -35,18 +35,53 @@
   if (!Store.configurado) { pantalla("warning", "Carta sin configurar", "Falta configurar el servidor en js/config.js.", false); return; }
   if (!SLUG) { pantalla("search", "Carta no encontrada", "Revisa el enlace que te compartieron.", false); return; }
 
-  /* ---------- Carrito (validado al cargar) ---------- */
+  /* ---------- Carrito (validado al cargar) ----------
+     Cada línea: { id, qty, op: [[grupo, opción]...], nota, et: [etiquetas al elegir] }
+     La clave une plato + opciones + nota: el mismo plato con otras opciones es otra línea. */
+  const MAX_LINEAS = 30;
+  const normOp = op => {
+    const vistos = new Set();
+    return (Array.isArray(op) ? op : [])
+      .filter(par => Array.isArray(par) && par.length === 2 && par.every(n => Number.isInteger(n) && n >= 0 && n < 100))
+      .map(([g, i]) => [g, i])
+      .sort((a, b) => a[0] - b[0] || a[1] - b[1])
+      .filter(([g, i]) => { const k = g * 100 + i; if (vistos.has(k)) return false; vistos.add(k); return true; })
+      .slice(0, 72);
+  };
+  const limpiarNota = t => String(t ?? "").replace(/\s+/g, " ").trim().slice(0, 80);
+  const claveLinea = (id, op, nota) => `${Number(id)}|${op.map(p => p.join(".")).join(",")}|${nota.toLowerCase()}`;
   let cart = {};
   try {
     const raw = JSON.parse(localStorage.getItem(CART_KEY));
     if (raw && typeof raw === "object" && !Array.isArray(raw)) {
-      for (const [id, q] of Object.entries(raw)) {
-        const n = Number(q);
-        if (/^\d{1,15}$/.test(id) && Number.isInteger(n) && n > 0) cart[id] = Math.min(n, MAX_QTY);
+      for (const [k, v] of Object.entries(raw)) {
+        if (Object.keys(cart).length >= MAX_LINEAS) break;
+        let l = null;
+        if (typeof v === "number") {   // formato anterior { id: cantidad }
+          if (/^\d{1,15}$/.test(k)) l = { id: Number(k), qty: v, op: [], nota: "", et: [] };
+        } else if (v && typeof v === "object") {
+          l = { id: Number(v.id), qty: Number(v.qty), op: normOp(v.op), nota: limpiarNota(v.nota),
+                et: Array.isArray(v.et) ? v.et.filter(x => typeof x === "string").map(x => x.slice(0, 90)).slice(0, 72) : [] };
+        }
+        if (l && Number.isSafeInteger(l.id) && l.id > 0 && Number.isInteger(l.qty) && l.qty > 0) {
+          l.qty = Math.min(l.qty, MAX_QTY);
+          cart[claveLinea(l.id, l.op, l.nota)] = l;
+        }
       }
     }
   } catch { cart = {}; }
   const saveCart = () => { try { localStorage.setItem(CART_KEY, JSON.stringify(cart)); } catch {} };
+  const lineas = () => Object.entries(cart);
+  const etiquetas = (p, op) => op.map(([g, i]) => `${p.op[g].nombre}: ${p.op[g].items[i].nombre}`);
+  /** ¿Las opciones guardadas siguen existiendo y significan lo mismo? (el negocio pudo editarlas) */
+  function lineaValida(p, l) {
+    if (!p || !p.disponible) return false;
+    if (l.op.some(([g, i]) => !p.op[g] || !p.op[g].items[i])) return false;
+    if (p.op.some((g, gi) => { const n = l.op.filter(x => x[0] === gi).length; return n < g.min || n > g.max; })) return false;
+    return etiquetas(p, l.op).join("\n") === l.et.join("\n");
+  }
+  const centsLinea = (p, l) => p.cents + l.op.reduce((s, [g, i]) => s + (p.op[g]?.items[i]?.cents || 0), 0);
+  const qtyDe = id => lineas().reduce((s, [, l]) => s + (l.id === Number(id) ? l.qty : 0), 0);
   const byId = id => productos.find(p => p.id === Number(id));
   const catById = id => categorias.find(c => c.id === Number(id));
   const enlaceCarta = () => new URL(`./?n=${encodeURIComponent(SLUG)}`, location.href).href;
@@ -156,7 +191,8 @@
   function pintarBanner() {
     const b = $("#storeBanner");
     const msgs = [];
-    if (!negocio.tienda_abierta) msgs.push("Por ahora no estamos recibiendo pedidos en línea.");
+    if (!negocio.manual) msgs.push("Por ahora no estamos recibiendo pedidos en línea.");
+    else if (!negocio.tienda_abierta) msgs.push(negocio.proxima ? `Estamos cerrados · abrimos ${negocio.proxima}` : "Estamos fuera de nuestro horario de atención.");
     if (negocio.mensaje) msgs.push(negocio.mensaje);
     b.innerHTML = msgs.length ? `${ICON(negocio.tienda_abierta ? "megaphone" : "lock")}<span>${esc(msgs.join(" · "))}</span>` : "";
     b.hidden = !msgs.length;
@@ -186,11 +222,19 @@
   /* ---------- Render de la carta ---------- */
   function cardControls(p) {
     if (!p.disponible) return `<span class="sold-out">Agotado</span>`;
-    const q = cart[p.id] || 0;
+    if (p.fuera) return `<span class="sold-out soon">${ICON("clock")} ${esc(p.fuera)}</span>`;
+    const cerrado = negocio.tienda_abierta ? "" : "disabled";
+    if (p.op.length) {
+      const q = qtyDe(p.id);
+      return `<button class="add" type="button" data-act="ver" data-id="${p.id}" ${cerrado}>${ICON("plus")} ${q ? `Agregar <b class="add-n">${q}</b>` : "Elegir"}</button>`;
+    }
+    const k = claveLinea(p.id, [], "");
+    const q = cart[k]?.qty || 0;
     return q
-      ? `<div class="qty"><button type="button" data-act="minus" data-id="${p.id}" aria-label="Quitar uno de ${esc(p.nombre)}">${ICON("minus")}</button><span>${q}</span><button type="button" data-act="plus" data-id="${p.id}" aria-label="Agregar otro ${esc(p.nombre)}">${ICON("plus")}</button></div>`
-      : `<button class="add" type="button" data-act="plus" data-id="${p.id}" ${negocio.tienda_abierta ? "" : "disabled"}>${ICON("plus")} Agregar</button>`;
+      ? `<div class="qty"><button type="button" data-act="minus" data-key="${esc(k)}" aria-label="Quitar uno de ${esc(p.nombre)}">${ICON("minus")}</button><span>${q}</span><button type="button" data-act="plus" data-key="${esc(k)}" data-id="${p.id}" aria-label="Agregar otro ${esc(p.nombre)}">${ICON("plus")}</button></div>`
+      : `<button class="add" type="button" data-act="plus" data-id="${p.id}" ${cerrado}>${ICON("plus")} Agregar</button>`;
   }
+  const pintarControles = id => { const p = byId(id), c = $(`[data-ctrl="${Number(id)}"]`); if (p && c) c.innerHTML = cardControls(p); };
 
   function render() {
     const list = productos.filter(p =>
@@ -200,10 +244,11 @@
     $("#grid").innerHTML = list.map((p, i) => {
       const src = Store.mediaUrl(p.img);
       const tag = !p.disponible ? `<span class="badge out">${ICON("lock")} Agotado</span>`
+        : p.fuera ? `<span class="badge out">${ICON("clock")} ${esc(franjaTxt(p))}</span>`
         : p.tag ? `<span class="badge ${p.tag}">${ICON(TAGS[p.tag].icon)} ${TAGS[p.tag].label}</span>` : "";
       return `
-      <article class="card ${p.disponible ? "" : "is-out"}" style="animation-delay:${Math.min(i, 12) * 40}ms">
-        <div class="card-media">
+      <article class="card ${p.disponible && !p.fuera ? "" : "is-out"}" style="animation-delay:${Math.min(i, 12) * 40}ms">
+        <div class="card-media" data-act="ver" data-id="${p.id}" role="button" tabindex="0" aria-label="Ver ${esc(p.nombre)}">
           ${src ? `<img src="${esc(src)}" alt="${esc(p.nombre)}" loading="lazy" decoding="async" width="640" height="480" data-icon="${esc(p.icono)}" data-fallback-class="ph-icon">`
                 : `<span class="ph-icon">${ICON(p.icono)}</span>`}
           ${tag}
@@ -212,8 +257,9 @@
           <span class="card-cat">${ICON(catById(p.cat)?.icono || "plato")}${esc(catById(p.cat)?.nombre || "")}</span>
           <h3>${esc(p.nombre)}</h3>
           <p>${esc(p.desc)}</p>
+          ${p.op.length ? `<span class="card-opts">${ICON("sliders")} ${esc(p.op.map(g => g.nombre).join(" · "))}</span>` : ""}
           <div class="card-foot">
-            <span class="price"><small>${U.MONEDA}</small>${(p.cents / 100).toFixed(2)}</span>
+            <span class="price">${p.op.some(g => g.items.some(it => it.cents > 0)) ? `<em>desde</em>` : ""}<small>${U.MONEDA}</small>${(p.cents / 100).toFixed(2)}</span>
             <div class="ctrl" data-ctrl="${p.id}">${cardControls(p)}</div>
           </div>
         </div>
@@ -316,45 +362,147 @@
   Fx.pintarBoton();
   $("#soundBtn")?.addEventListener("click", Fx.alternar);
 
-  function change(id, delta, origenBtn) {
-    const p = byId(id);
-    if (!p) return;
-    if (delta > 0 && (!p.disponible || !negocio.tienda_abierta)) {
-      toast(!negocio.tienda_abierta ? "No estamos recibiendo pedidos ahora" : `${p.nombre} está agotado`, 2400, "lock");
-      return;
+  function puedePedir(p) {
+    if (p && p.disponible && !p.fuera && negocio.tienda_abierta) return true;
+    toast(!negocio.tienda_abierta ? textoCerrado() : p?.fuera ? `${p.nombre}: ${p.fuera.toLowerCase()}` : `${p?.nombre || "El plato"} está agotado`, 2600, "lock");
+    return false;
+  }
+  function celebrar(p, origen, qty = 1) {
+    toast(`${qty > 1 ? `${qty} × ` : ""}${p.nombre} agregado`, 1800, "check-circle");
+    Fx.sonar("agregar");
+    if (!Fx.volar(origen, p)) Fx.bump();
+  }
+  /** Agrega una línea nueva (o suma a la misma combinación). origen: elemento desde donde vuela la foto. */
+  function agregar(p, op, nota, qty, origen) {
+    if (!puedePedir(p)) return false;
+    op = normOp(op); nota = limpiarNota(nota);
+    const k = claveLinea(p.id, op, nota);
+    const actual = cart[k]?.qty || 0;
+    if (!cart[k] && Object.keys(cart).length >= MAX_LINEAS) { toast(`Máximo ${MAX_LINEAS} platos distintos por pedido`, 2600, "warning"); return false; }
+    if (actual >= MAX_QTY) { toast(`Máximo ${MAX_QTY} unidades por plato`); return false; }
+    cart[k] = { id: p.id, qty: Math.min(actual + qty, MAX_QTY), op, nota, et: etiquetas(p, op) };
+    saveCart(); pintarControles(p.id); renderCart();
+    celebrar(p, origen, qty);
+    return true;
+  }
+  function cambiar(k, delta, origenBtn) {
+    const l = cart[k]; if (!l) return;
+    const p = byId(l.id);
+    if (delta > 0) {
+      if (!puedePedir(p)) return;
+      if (l.qty >= MAX_QTY) { toast(`Máximo ${MAX_QTY} unidades por plato`); return; }
     }
-    const actual = cart[p.id] || 0;
-    if (delta > 0 && actual >= MAX_QTY) { toast(`Máximo ${MAX_QTY} unidades por plato`); return; }
     // La foto se toma ANTES de re-pintar los controles de la tarjeta
     const card = origenBtn?.closest(".card");
     const foto = card ? card.querySelector(".card-media img, .card-media .ph-icon") : null;
-    const q = actual + delta;
-    if (q <= 0) delete cart[p.id]; else cart[p.id] = q;
-    saveCart();
-    const ctrl = $(`[data-ctrl="${p.id}"]`);
-    if (ctrl) ctrl.innerHTML = cardControls(p);
-    renderCart();
-    if (delta > 0) {
-      toast(`${p.nombre} agregado`, 1800, "check-circle");
-      Fx.sonar("agregar");
-      if (!Fx.volar(foto, p)) Fx.bump();
-    } else {
-      Fx.sonar("quitar");
-    }
+    l.qty += delta;
+    if (l.qty <= 0) delete cart[k];
+    saveCart(); pintarControles(l.id); renderCart();
+    if (delta > 0) celebrar(p, foto); else Fx.sonar("quitar");
   }
   document.addEventListener("click", e => {
-    const b = e.target.closest("[data-act]"); if (!b || b.disabled) return;
-    change(b.dataset.id, b.dataset.act === "plus" ? 1 : -1, b);
+    const b = e.target.closest("[data-act]"); if (!b || b.disabled || b.closest("#platoModal")) return;
+    const act = b.dataset.act;
+    if (act === "ver") { abrirPlato(byId(b.dataset.id), b); return; }
+    if (act !== "plus" && act !== "minus") return;
+    if (b.dataset.key && cart[b.dataset.key]) { cambiar(b.dataset.key, act === "plus" ? 1 : -1, b); return; }
+    const p = byId(b.dataset.id);
+    if (act === "plus" && p) {
+      if (p.op.length) { abrirPlato(p, b); return; }
+      const card = b.closest(".card");
+      agregar(p, [], "", 1, card ? card.querySelector(".card-media img, .card-media .ph-icon") : null);
+    }
+  });
+  document.addEventListener("keydown", e => {
+    if ((e.key === "Enter" || e.key === " ") && e.target.matches?.('.card-media[data-act="ver"]')) { e.preventDefault(); e.target.click(); }
+  });
+
+  /* ---------- Ficha del plato: opciones, cantidad y nota ---------- */
+  const plModal = $("#platoModal");
+  let plP = null, plQty = 1, plOrigen = null, plFoco = null;
+  function abrirPlato(p, origen) {
+    if (!p) return;
+    plP = p; plQty = 1; plFoco = document.activeElement;
+    const card = origen?.closest?.(".card");
+    plOrigen = card ? card.querySelector(".card-media img, .card-media .ph-icon") : null;
+    const src = Store.mediaUrl(p.img);
+    $("#plMedia").innerHTML = src ? `<img src="${esc(src)}" alt="" data-icon="${esc(p.icono)}" data-fallback-class="ph-icon">` : `<span class="ph-icon">${ICON(p.icono)}</span>`;
+    $("#plTitle").textContent = p.nombre;
+    $("#plDesc").textContent = p.desc;
+    $("#plDesc").hidden = !p.desc;
+    $("#plGrupos").innerHTML = p.op.map((g, gi) => {
+      const uno = g.max === 1;
+      const regla = g.min === 0 ? (uno ? "Opcional" : `Opcional · hasta ${g.max}`)
+        : g.min === g.max ? `Obligatorio · elige ${g.min}` : `Obligatorio · elige de ${g.min} a ${g.max}`;
+      return `<fieldset class="pl-grupo" data-g="${gi}">
+        <legend><b>${esc(g.nombre)}</b><span class="pl-regla ${g.min ? "req" : ""}">${esc(regla)}</span></legend>
+        ${g.items.map((it, ii) => `<label class="pl-op"><input type="${uno ? "radio" : "checkbox"}" name="pl-g${gi}" value="${ii}"><span>${esc(it.nombre)}</span>${it.cents ? `<em>+ ${money(it.cents)}</em>` : ""}</label>`).join("")}
+      </fieldset>`;
+    }).join("");
+    $("#plNota").value = "";
+    pintarPlato();
+    plModal.hidden = false;
+    document.body.classList.add("no-scroll");
+    setTimeout(() => $("[data-pl-cerrar]", plModal).focus(), 50);
+  }
+  function cerrarPlato() {
+    if (plModal.hidden) return;
+    plModal.hidden = true;
+    if ($("#drawer").classList.contains("open") === false) document.body.classList.remove("no-scroll");
+    if (plFoco && plFoco.isConnected && plFoco.focus) plFoco.focus();
+  }
+  const opElegidas = () => $$("#plGrupos input:checked").map(i => [Number(i.closest("[data-g]").dataset.g), Number(i.value)]);
+  function pintarPlato() {
+    if (!plP) return;
+    const unit = centsLinea(plP, { op: opElegidas() });
+    $("#plQty").textContent = plQty;
+    const b = $("#plAdd");
+    b.disabled = !plP.disponible || !!plP.fuera || !negocio.tienda_abierta;
+    b.textContent = !negocio.tienda_abierta ? textoCerrado() : !plP.disponible ? "Agotado" : plP.fuera ? plP.fuera
+      : `Agregar ${plQty > 1 ? `${plQty} ` : ""}· ${money(unit * plQty)}`;
+  }
+  $("#plGrupos").addEventListener("change", e => {
+    const fs = e.target.closest("[data-g]"); if (!fs || !plP) return;
+    const g = plP.op[Number(fs.dataset.g)];
+    if (e.target.type === "checkbox" && e.target.checked && $$("input:checked", fs).length > g.max) {
+      e.target.checked = false;
+      toast(`Máximo ${g.max} en ${g.nombre}`, 2000, "warning");
+    }
+    fs.classList.remove("invalid");
+    pintarPlato();
+  });
+  plModal.addEventListener("click", e => {
+    if (e.target === plModal || e.target.closest("[data-pl-cerrar]")) { cerrarPlato(); return; }
+    const b = e.target.closest("[data-pl]"); if (!b) return;
+    plQty = Math.max(1, Math.min(MAX_QTY, plQty + (b.dataset.pl === "+" ? 1 : -1)));
+    pintarPlato();
+  });
+  $("#platoForm").addEventListener("submit", e => {
+    e.preventDefault();
+    if (!plP) return;
+    const op = opElegidas();
+    for (let gi = 0; gi < plP.op.length; gi++) {
+      const g = plP.op[gi], n = op.filter(x => x[0] === gi).length;
+      if (n < g.min) {
+        const fs = $(`#plGrupos [data-g="${gi}"]`);
+        fs.classList.add("invalid"); fs.scrollIntoView({ block: "center", behavior: "smooth" });
+        toast(g.min === 1 ? `Elige ${g.nombre.toLowerCase()}` : `Elige al menos ${g.min} en ${g.nombre}`, 2400, "warning");
+        return;
+      }
+    }
+    const p = plP, nota = $("#plNota").value, qty = plQty, origen = plOrigen;
+    cerrarPlato();
+    agregar(p, op, nota, qty, origen);
   });
 
   function sanearCarrito() {
-    const quitados = [];
-    for (const id of Object.keys(cart)) {
-      const p = byId(id);
-      if (!p || !p.disponible) { if (p) quitados.push(p.nombre); delete cart[id]; }
+    const quitados = new Set();
+    for (const [k, l] of lineas()) {
+      const p = byId(l.id);
+      if (!lineaValida(p, l)) { if (p) quitados.add(p.nombre); delete cart[k]; }
     }
-    if (quitados.length) saveCart();
-    return quitados;
+    if (quitados.size) saveCart();
+    return [...quitados];
   }
 
   function tipoActual() {
@@ -364,9 +512,9 @@
 
   function totals() {
     let items = 0, sub = 0;
-    for (const [id, q] of Object.entries(cart)) {
-      const p = byId(id);
-      if (p && p.disponible) { items += q; sub += p.cents * q; }
+    for (const [, l] of lineas()) {
+      const p = byId(l.id);
+      if (p && p.disponible) { items += l.qty; sub += centsLinea(p, l) * l.qty; }
     }
     const envio = items > 0 && tipoActual() === "delivery" ? toCents(negocio.costo_delivery) : 0;
     return { items, sub, envio, total: sub + envio };
@@ -381,18 +529,19 @@
     $("#cartTotal").textContent = money(total);
     const btn = $("#sendOrder");
     btn.disabled = items === 0 || enviando || !negocio.tienda_abierta || !listo;
-    btn.textContent = !negocio.tienda_abierta ? "Pedidos cerrados por ahora"
+    btn.textContent = !negocio.tienda_abierta ? textoCerrado()
       : enviando ? "Enviando pedido…" : !listo ? "Cargando carta…" : `Confirmar pedido · ${money(total)}`;
-    const ids = Object.keys(cart).filter(id => byId(id));
-    $("#cartItems").innerHTML = ids.length
-      ? ids.map(id => {
-          const p = byId(id);
+    const ls = lineas().filter(([, l]) => byId(l.id));
+    $("#cartItems").innerHTML = ls.length
+      ? ls.map(([k, l]) => {
+          const p = byId(l.id);
           const src = Store.mediaUrl(p.img);
+          const extra = [...l.et.map(t => t.replace(/^[^:]*:\s*/, "")), ...(l.nota ? [`“${l.nota}”`] : [])];
           return `
           <div class="ci">
             <div class="ci-thumb">${src ? `<img src="${esc(src)}" alt="" loading="lazy" data-icon="${esc(p.icono)}">` : `<span class="ph-icon">${ICON(p.icono)}</span>`}</div>
-            <div class="ci-info"><b>${esc(p.nombre)}</b><span>${money(p.cents * cart[id])}</span></div>
-            <div class="qty"><button type="button" data-act="minus" data-id="${p.id}" aria-label="Quitar">${ICON("minus")}</button><span>${cart[id]}</span><button type="button" data-act="plus" data-id="${p.id}" aria-label="Agregar">${ICON("plus")}</button></div>
+            <div class="ci-info"><b>${esc(p.nombre)}</b>${extra.length ? `<small class="ci-ops">${esc(extra.join(" · "))}</small>` : ""}<span>${money(centsLinea(p, l) * l.qty)}</span></div>
+            <div class="qty"><button type="button" data-act="minus" data-key="${esc(k)}" aria-label="Quitar uno de ${esc(p.nombre)}">${ICON("minus")}</button><span>${l.qty}</span><button type="button" data-act="plus" data-key="${esc(k)}" aria-label="Agregar otro ${esc(p.nombre)}">${ICON("plus")}</button></div>
           </div>`;
         }).join("")
       : `<div class="cart-empty">${ICON("bag")}<p>Tu pedido está vacío.<br>¡Agrega algo rico de la carta!</p></div>`;
@@ -419,7 +568,7 @@
   overlay.addEventListener("click", closeCart);
   document.addEventListener("keydown", e => {
     if (e.key !== "Escape") return;
-    if (!$("#okModal").hidden) cerrarModal(); else closeCart();
+    if (!$("#okModal").hidden) cerrarModal(); else if (!plModal.hidden) cerrarPlato(); else closeCart();
   });
   $("#clearCart").addEventListener("click", () => {
     if (!Object.keys(cart).length || !confirm("¿Vaciar tu pedido?")) return;
@@ -440,10 +589,14 @@
 
   /* ---------- Enviar pedido ---------- */
   function mensajeWhatsApp(r, codigo) {
-    const lineas = (r.items || []).map(it => `• ${it.qty} x ${it.nombre} — ${money(toCents(it.precio) * it.qty)}`);
+    const filas = (r.items || []).flatMap(it => [
+      `• ${it.qty} x ${it.nombre} — ${money(toCents(it.precio) * it.qty)}`,
+      ...(Array.isArray(it.opciones) ? it.opciones.map(o => `   ↳ ${o}`) : []),
+      ...(it.nota ? [`   ↳ Nota: ${it.nota}`] : [])
+    ]);
     return [
       `*NUEVO PEDIDO${codigo ? ` #${codigo}` : ""} · ${negocio.nombre.toUpperCase()}*`, "",
-      ...lineas, "",
+      ...filas, "",
       `Subtotal: ${money(toCents(r.subtotal))}`,
       r.tipo === "delivery" ? `Delivery: ${money(toCents(r.costo_delivery))}` : null,
       `*TOTAL: ${money(toCents(r.total))}*`, "",
@@ -489,7 +642,10 @@
   $("#orderForm").addEventListener("submit", async e => {
     e.preventDefault();
     if (enviando || !listo) return;
-    if (!negocio.tienda_abierta) { toast("No estamos recibiendo pedidos ahora", 2400, "lock"); return; }
+    if (evaluarHorario()) refrescarVista();
+    if (!negocio.tienda_abierta) { toast(textoCerrado(), 2600, "lock"); return; }
+    const fueraHora = [...new Set(lineas().map(([, l]) => byId(l.id)).filter(p => p && p.fuera).map(p => `${p.nombre} (${p.fuera.toLowerCase()})`))];
+    if (fueraHora.length) { toast(`No disponible a esta hora: ${fueraHora.join(", ")}. Quítalo para continuar.`, 4500, "clock"); return; }
     const quitados = sanearCarrito();
     if (quitados.length) { render(); renderCart(); toast(`Agotado: ${quitados.join(", ")}`, 3500, "warning"); return; }
     if (!totals().items) return;
@@ -500,7 +656,7 @@
     }, negocio);
     if (!v.ok) { toast(v.error, 3000, "warning"); marcarCampo(v.campo); return; }
 
-    const lista = Object.entries(cart).map(([id, qty]) => ({ id: Number(id), qty }));
+    const lista = lineas().map(([, l]) => ({ id: l.id, qty: l.qty, ...(l.op.length ? { op: l.op } : {}), ...(l.nota ? { nota: l.nota } : {}) }));
     try { localStorage.setItem(CLIENTE_KEY, JSON.stringify({ nombre: v.datos.nombre, telefono: v.datos.telefono, direccion: v.datos.direccion, pago: v.datos.pago })); } catch {}
 
     enviando = true; renderCart();
@@ -518,14 +674,14 @@
       });
     } catch (err) {
       const code = String(err?.code || err?.message || "");
-      if (code.startsWith("AGOTADO:") || code.includes("PRODUCTO_NO_EXISTE")) {
+      if (code.startsWith("AGOTADO:") || code.includes("PRODUCTO_NO_EXISTE") || code.startsWith("OPCIONES_INVALIDAS:")) {
         toast(mensajeError(err), 4000, "warning");
         await cargar(true);
       } else if (code === "RED" || code === "RESPUESTA" || code.startsWith("HTTP_5")) {
         const { sub, envio, total } = totals();
         const r = {
-          items: Object.entries(cart).map(([id, qty]) => ({ p: byId(id), qty })).filter(x => x.p && x.p.disponible)
-            .map(({ p, qty }) => ({ nombre: p.nombre, precio: p.precio, qty })),
+          items: lineas().map(([, l]) => ({ p: byId(l.id), l })).filter(x => x.p && x.p.disponible)
+            .map(({ p, l }) => ({ nombre: p.nombre, precio: centsLinea(p, l) / 100, qty: l.qty, opciones: l.et, nota: l.nota })),
           subtotal: sub / 100, costo_delivery: envio / 100, total: total / 100, ...v.datos
         };
         closeCart();
@@ -535,7 +691,7 @@
                                      : "No pudimos registrar tu pedido. Revisa tu conexión e intenta de nuevo.",
           wspMsg: mensajeWhatsApp(r, ""), track: ""
         });
-      } else if (code.includes("TIENDA_CERRADA") || code.includes("NEGOCIO_SUSPENDIDO")) {
+      } else if (code.includes("TIENDA_CERRADA") || code.includes("NEGOCIO_SUSPENDIDO") || code.includes("FUERA_DE_HORARIO")) {
         toast(mensajeError(err), 4000, "lock");
         await cargar(true);
       } else {
@@ -546,14 +702,37 @@
     }
   });
 
+  /* ---------- Horario: se evalúa en el teléfono (0 consultas); el servidor lo vuelve a validar ---------- */
+  const franjaTxt = p => { const c = catById(p.cat); return c?.desde ? `${U.hora12(c.desde)} – ${U.hora12(c.hasta)}` : ""; };
+  const textoCerrado = () => !negocio.manual ? "Pedidos cerrados por ahora"
+    : negocio.proxima ? `Cerrado · abrimos ${negocio.proxima}` : "Fuera de horario";
+  /** Recalcula si el local está abierto y qué categorías están en su franja. Devuelve true si algo cambió. */
+  function evaluarHorario() {
+    const ahora = U.ahoraLima();
+    const antes = `${negocio.tienda_abierta}|${productos.map(p => p.fuera || "").join(",")}`;
+    const enHora = U.abiertoAhora(negocio.horarios, ahora);
+    negocio.tienda_abierta = negocio.manual !== false && enHora;
+    negocio.proxima = enHora ? "" : U.proximaApertura(negocio.horarios, ahora);
+    for (const p of productos) {
+      const c = catById(p.cat);
+      p.fuera = c?.desde && !U.enRango(ahora.min, c.desde, c.hasta) ? `Disponible de ${U.hora12(c.desde)} a ${U.hora12(c.hasta)}` : "";
+    }
+    return antes !== `${negocio.tienda_abierta}|${productos.map(p => p.fuera || "").join(",")}`;
+  }
+  function refrescarVista() { pintarBanner(); render(); renderCart(); if (!plModal.hidden) pintarPlato(); }
+  setInterval(() => { if (listo && !document.hidden && evaluarHorario()) refrescarVista(); }, 30000);
+
   /* ---------- Carga (caché primero → versión → descarga solo si cambió) ---------- */
   function aplicarCarta(data) {
     negocio = U.cleanNegocio(data.negocio);
     categorias = (Array.isArray(data.categorias) ? data.categorias : [])
       .filter(c => Number.isSafeInteger(Number(c.id)))
-      .map(c => ({ id: Number(c.id), nombre: String(c.nombre || "").slice(0, 40), icono: U.ICONO_RE.test(c.icono) ? c.icono : "plato" }));
+      .map(c => ({ id: Number(c.id), nombre: String(c.nombre || "").slice(0, 40), icono: U.ICONO_RE.test(c.icono) ? c.icono : "plato",
+                   ...(U.HHMM_RE.test(c.desde) && U.HHMM_RE.test(c.hasta) && c.desde !== c.hasta ? { desde: c.desde, hasta: c.hasta } : {}) }));
     const catIds = new Set(categorias.map(c => c.id));
     productos = (Array.isArray(data.productos) ? data.productos : []).map(U.cleanProduct).filter(p => p && catIds.has(p.cat));
+    negocio.manual = negocio.tienda_abierta;
+    evaluarHorario();
     listo = true;
     $("#stateScreen").hidden = true;
     $("#site").hidden = false;
@@ -581,7 +760,11 @@
   }
 
   setInterval(() => { if (!document.hidden && !enviando) cargar(); }, REFRESH_MS);
-  document.addEventListener("visibilitychange", () => { if (!document.hidden && !enviando && listo) cargar(); });
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden || !listo) return;
+    if (evaluarHorario()) refrescarVista();
+    if (!enviando) cargar();
+  });
 
   /* ---------- Nav + reveal ---------- */
   const nav = $("#nav");
